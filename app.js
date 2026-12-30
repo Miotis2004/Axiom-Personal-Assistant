@@ -22,7 +22,9 @@ let timers   = store.get("timers", []);     // [{id, name, endAt}]
 let activity = store.get("activity", []);   // [{at, cmd, outcome}]
 let muted    = store.get("muted", false);
 let voiceEnabled = store.get("voiceEnabled", false); // persistent voice control toggle
-let selectedVoiceURI = store.get("selectedVoiceURI", null); // TTS voice selection
+let selectedVoiceURI = store.get("selectedVoiceURI", null); // TTS voice selection (browser)
+let selectedEngine = store.get("selectedEngine", "browser"); // "browser" or "kokoro"
+let kokoroAvailable = false; // cached Kokoro worker availability
 
 /* ============================ dom refs ============================ */
 
@@ -51,6 +53,9 @@ const voiceSettingsPanel = $("#voice-settings-panel");
 const voiceListEl = $("#voice-list");
 const refreshVoicesBtn = $("#btn-refresh-voices");
 const voiceSettingsClose = $("#btn-voice-settings-close");
+const engineBrowserBtn = $("#btn-engine-browser");
+const engineKokoroBtn = $("#btn-engine-kokoro");
+const kokoroStatusEl = $("#kokoro-status");
 
 /* ============================ state machine ============================ */
 
@@ -173,10 +178,21 @@ function updateMuteUI() {
 
 function speak(text) {
   stopSpeaking();
-  if (muted || !ttsAvailable || !text) {
+  
+  // Route to appropriate engine
+  if (selectedEngine === "kokoro" && kokoroAvailable) {
+    speakWithKokoro(text);
+  } else {
+    speakWithBrowser(text);
+  }
+}
+
+function speakWithBrowser(text) {
+  if (!ttsAvailable || !text) {
     if (state !== "error") setState("idle");
     return;
   }
+  
   const u = new SpeechSynthesisUtterance(text);
   u.rate = 1.02;
   
@@ -198,9 +214,109 @@ function speak(text) {
   try { speechSynthesis.speak(u); } catch { if (state !== "error") setState("idle"); }
 }
 
+async function speakWithKokoro(text) {
+  if (!text || muted) {
+    if (state !== "error") setState("idle");
+    return;
+  }
+  
+  // Pause recognition during playback
+  const wasVoiceEnabled = voiceEnabled;
+  if (wasVoiceEnabled && recognizer) {
+    try { recognizer.stop(); } catch {}
+  }
+  
+  // Cancel any existing playback
+  stopKokoroPlayback();
+  
+  setState("processing");
+  
+  try {
+    kokoroRequestController = new AbortController();
+    
+    const startTime = performance.now();
+    
+    const resp = await fetch("/api/tts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: text, voice: "af_heart" }), // Default Kokoro voice
+      signal: kokoroRequestController.signal
+    });
+    
+    if (!resp.ok) throw new Error("Kokoro synthesis failed (HTTP " + resp.status + ")");
+    
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    
+    const synthesisTime = performance.now() - startTime;
+    console.log(`Kokoro synthesis took ${synthesisTime.toFixed(0)}ms`);
+    
+    currentAudio = new Audio(url);
+    
+    currentAudio.onloadeddata = () => {
+      setState("speaking");
+      stopBtn.classList.remove("hidden");
+    };
+    
+    currentAudio.play();
+    
+    currentAudio.onended = () => {
+      URL.revokeObjectURL(url);
+      currentAudio = null;
+      kokoroRequestController = null;
+      
+      stopBtn.classList.add("hidden");
+      if (state === "speaking") setState("idle");
+      
+      // Resume recognition if it was enabled
+      if (wasVoiceEnabled && voiceEnabled) {
+        setTimeout(() => {
+          try { recognizer.start(); } catch {}
+        }, 200);
+      }
+    };
+    
+    currentAudio.onerror = () => {
+      URL.revokeObjectURL(url);
+      currentAudio = null;
+      kokoroRequestController = null;
+      
+      addMsg("error", "Kokoro playback failed");
+      setState("error");
+      
+      // Resume recognition even on error
+      if (wasVoiceEnabled && voiceEnabled) {
+        setTimeout(() => {
+          try { recognizer.start(); } catch {}
+        }, 200);
+      }
+    };
+    
+  } catch (e) {
+    if (e.name !== "AbortError") {
+      addMsg("error", "Kokoro TTS failed: " + e.message + ". Falling back to browser voice.");
+      
+      // Fall back to browser TTS
+      speakWithBrowser(text);
+      
+      // Resume recognition
+      if (wasVoiceEnabled && voiceEnabled) {
+        setTimeout(() => {
+          try { recognizer.start(); } catch {}
+        }, 200);
+      }
+    }
+  }
+}
+
 function stopSpeaking() {
+  // Stop browser TTS
   if (ttsAvailable) { try { speechSynthesis.cancel(); } catch {} }
   currentUtterance = null;
+  
+  // Stop Kokoro playback
+  stopKokoroPlayback();
+  
   stopBtn.classList.add("hidden");
 }
 
@@ -1118,8 +1234,70 @@ const SAMPLE_TEXT = "AXIOM online. Your briefing is ready. You have one active t
 
 let availableVoices = [];
 let voicesLoaded = false;
+let currentAudio = null; // For Kokoro audio playback
+let kokoroRequestController = null; // For cancelling in-flight requests
+
+// Engine selection handlers
+engineBrowserBtn.addEventListener("click", () => selectEngine("browser"));
+engineKokoroBtn.addEventListener("click", () => selectEngine("kokoro"));
+
+function selectEngine(engine) {
+  selectedEngine = engine;
+  store.set("selectedEngine", engine);
+  
+  // Update UI
+  engineBrowserBtn.classList.toggle("active", engine === "browser");
+  engineKokoroBtn.classList.toggle("active", engine === "kokoro");
+  
+  if (engine === "kokoro") {
+    checkKokoroStatus();
+  } else {
+    kokoroStatusEl.classList.add("hidden");
+  }
+  
+  loadVoices(); // Refresh voice list for selected engine
+}
+
+async function checkKokoroStatus() {
+  kokoroStatusEl.classList.remove("hidden");
+  const indicator = kokoroStatusEl.querySelector(".status-indicator");
+  const textEl = kokoroStatusEl.querySelector(".status-text");
+  
+  indicator.className = "status-indicator";
+  textEl.textContent = "Checking Kokoro worker...";
+  
+  try {
+    const resp = await fetch("/api/tts/health", { method: "GET" });
+    if (resp.ok) {
+      const data = await resp.json();
+      if (data.status === "ok" && data.model_loaded) {
+        kokoroAvailable = true;
+        indicator.classList.add("ok");
+        textEl.textContent = "Kokoro worker ready";
+      } else {
+        kokoroAvailable = false;
+        indicator.classList.add("error");
+        textEl.textContent = "Kokoro model not loaded";
+      }
+    } else {
+      kokoroAvailable = false;
+      indicator.classList.add("error");
+      textEl.textContent = "Kokoro worker unavailable (HTTP " + resp.status + ")";
+    }
+  } catch (e) {
+    kokoroAvailable = false;
+    indicator.classList.add("error");
+    textEl.textContent = "Cannot reach Kokoro worker";
+  }
+}
 
 function loadVoices() {
+  if (selectedEngine === "kokoro") {
+    loadKokoroVoices();
+    return;
+  }
+  
+  // Browser voices
   if (!ttsAvailable) {
     voiceListEl.innerHTML = '<p style="color: var(--ink-dim);">Speech synthesis is not available in this browser.</p>';
     return;
@@ -1171,6 +1349,112 @@ function loadVoices() {
     item.append(info, previewBtn, selectBtn);
     voiceListEl.appendChild(item);
   });
+}
+
+// Placeholder for Kokoro voices (would be fetched from worker in real implementation)
+function loadKokoroVoices() {
+  voiceListEl.innerHTML = "";
+  
+  const kokoroVoices = [
+    { id: "af_heart", name: "Heart (American Female)", lang: "en-US" },
+    { id: "bf_emma", name: "Emma (British Female)", lang: "en-GB" },
+    { id: "am_adam", name: "Adam (American Male)", lang: "en-US" },
+  ];
+  
+  kokoroVoices.forEach(voice => {
+    const item = document.createElement("div");
+    item.className = "voice-item";
+    
+    const info = document.createElement("div");
+    info.className = "voice-info";
+    
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "voice-name";
+    nameSpan.textContent = voice.name;
+    
+    const langSpan = document.createElement("span");
+    langSpan.className = "voice-lang";
+    langSpan.textContent = voice.lang;
+    
+    info.append(nameSpan, langSpan);
+    
+    const previewBtn = document.createElement("button");
+    previewBtn.className = "preview-btn";
+    previewBtn.textContent = "▶ Preview";
+    previewBtn.addEventListener("click", () => previewKokoroVoice(voice.id));
+    
+    item.append(info, previewBtn);
+    voiceListEl.appendChild(item);
+  });
+}
+
+async function previewKokoroVoice(voiceId) {
+  if (muted || !kokoroAvailable) return;
+  
+  // Pause recognition during preview
+  const wasVoiceEnabled = voiceEnabled;
+  if (wasVoiceEnabled && recognizer) {
+    try { recognizer.stop(); } catch {}
+  }
+  
+  // Cancel any existing playback
+  stopKokoroPlayback();
+  
+  try {
+    kokoroRequestController = new AbortController();
+    
+    const resp = await fetch("/api/tts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: SAMPLE_TEXT, voice: voiceId }),
+      signal: kokoroRequestController.signal
+    });
+    
+    if (!resp.ok) throw new Error("Kokoro synthesis failed");
+    
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    
+    currentAudio = new Audio(url);
+    currentAudio.play();
+    
+    currentAudio.onended = () => {
+      URL.revokeObjectURL(url);
+      currentAudio = null;
+      
+      // Resume recognition if it was enabled
+      if (wasVoiceEnabled && voiceEnabled) {
+        setTimeout(() => {
+          try { recognizer.start(); } catch {}
+        }, 200);
+      }
+    };
+    
+  } catch (e) {
+    if (e.name !== "AbortError") {
+      addMsg("error", "Kokoro preview failed: " + e.message);
+      
+      // Resume recognition even on error
+      if (wasVoiceEnabled && voiceEnabled) {
+        setTimeout(() => {
+          try { recognizer.start(); } catch {}
+        }, 200);
+      }
+    }
+  }
+}
+
+function stopKokoroPlayback() {
+  if (kokoroRequestController) {
+    kokoroRequestController.abort();
+    kokoroRequestController = null;
+  }
+  
+  if (currentAudio) {
+    currentAudio.pause();
+    currentAudio.currentTime = 0;
+    currentAudio = null;
+  }
 }
 
 function previewVoice(voice) {
@@ -1310,6 +1594,14 @@ if (!ttsAvailable) {
     modelBtn.textContent = "🤖 no-model";
   }
 })();
+
+// Initialize engine selection UI on boot
+engineBrowserBtn.classList.toggle("active", selectedEngine === "browser");
+engineKokoroBtn.classList.toggle("active", selectedEngine === "kokoro");
+
+if (selectedEngine === "kokoro") {
+  checkKokoroStatus();
+}
 
 addMsg("axiom",
 `AXIOM online. I run locally in your browser — nothing leaves this machine except optional LLM requests to Strata.

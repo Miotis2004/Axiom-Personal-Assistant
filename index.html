@@ -103,8 +103,26 @@
         <button id="btn-voice-settings-close" class="close-btn" type="button" title="Close voice settings">✕</button>
       </div>
       
-      <p class="panel-description">Select a text-to-speech voice for AXIOM's spoken replies and timer announcements.</p>
+      <p class="panel-description">Select a text-to-speech engine and voice for AXIOM's spoken replies and timer announcements.</p>
       
+      <!-- Engine selection -->
+      <div class="engine-section">
+        <label class="section-label">TTS Engine:</label>
+        <div class="engine-options">
+          <button id="btn-engine-browser" class="engine-btn active" type="button" data-engine="browser">
+            🌐 Browser (Web Speech API)
+          </button>
+          <button id="btn-engine-kokoro" class="engine-btn" type="button" data-engine="kokoro">
+            🎙️ Kokoro (Local ONNX)
+          </button>
+        </div>
+        <div id="kokoro-status" class="engine-status hidden">
+          <span class="status-indicator"></span>
+          <span class="status-text">Checking Kokoro worker...</span>
+        </div>
+      </div>
+      
+      <!-- Voice list (changes based on selected engine) -->
       <div id="voice-list" class="voice-list">
         <p class="loading-voices">Loading available voices...</p>
       </div>

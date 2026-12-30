@@ -645,6 +645,87 @@ body {
   border-bottom: 1px solid var(--line);
 }
 
+/* Engine selection section */
+.engine-section {
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--line);
+}
+
+.section-label {
+  font-family: var(--mono);
+  font-size: .75rem;
+  letter-spacing: .1em;
+  color: var(--ink-dim);
+  display: block;
+  margin-bottom: 10px;
+}
+
+.engine-options {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.engine-btn {
+  font-family: var(--mono);
+  font-size: .75rem;
+  padding: 8px 14px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  cursor: pointer;
+  transition: all .2s ease;
+}
+
+.engine-btn:hover {
+  border-color: var(--teal-dim);
+  background: rgba(95,211,196,.05);
+}
+
+.engine-btn.active {
+  border-color: var(--teal);
+  background: rgba(95,211,196,.15);
+  color: var(--teal);
+  font-weight: 600;
+}
+
+.engine-status {
+  margin-top: 10px;
+  padding: 8px 12px;
+  background: rgba(26,34,44,.5);
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: .7rem;
+}
+
+.engine-status.hidden {
+  display: none;
+}
+
+.status-indicator {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ink-dim);
+}
+
+.status-indicator.ok {
+  background: var(--green);
+  box-shadow: 0 0 6px rgba(126,212,145,.5);
+}
+
+.status-indicator.error {
+  background: var(--red);
+}
+
+.status-text {
+  color: var(--ink-dim);
+}
+
 .voice-list {
   flex: 1;
   overflow-y: auto;
