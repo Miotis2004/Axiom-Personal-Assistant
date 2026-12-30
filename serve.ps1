@@ -3,9 +3,27 @@
 param([int]$Port = 8123)
 
 $root = $PSScriptRoot
-$listener = [System.Net.HttpListener]::new()
-$listener.Prefixes.Add("http://localhost:$Port/")
-$listener.Start()
+
+# Ctrl+C handler: stop the listener and exit cleanly.
+$script:listener = $null
+$handler = {
+    param($sender, $e)
+    if ($script:listener -and $script:listener.IsListening) {
+        Write-Host "`nShutting down AXIOM server..."
+        $script:listener.Stop()
+        [Console]::TreatControlCAsInput = $false  # reset before exit
+    }
+}
+
+try {
+    $null = Register-ObjectEvent -InputObject ([System.Console]) -EventName CancelKeyPress -Action $handler -MessageData "AXIOM"
+} catch {
+    Write-Warning "Could not register Ctrl+C handler; the server may need manual termination."
+}
+
+$script:listener = [System.Net.HttpListener]::new()
+$script:listener.Prefixes.Add("http://localhost:$Port/")
+$script:listener.Start()
 Write-Host "AXIOM serving $root at http://localhost:$Port/  (Ctrl+C to stop)"
 
 $mime = @{
@@ -18,8 +36,8 @@ $mime = @{
 }
 
 try {
-  while ($listener.IsListening) {
-    $ctx = $listener.GetContext()
+  while ($script:listener.IsListening) {
+    $ctx = $script:listener.GetContext()
     $path = $ctx.Request.Url.AbsolutePath
     if ($path -eq "/") { $path = "/index.html" }
     $file = Join-Path $root ($path -replace "[/\\]", "\").TrimStart("\")
@@ -44,5 +62,6 @@ try {
     $ctx.Response.Close()
   }
 } finally {
-  $listener.Stop()
+  $script:listener.Stop()
+  Write-Host "AXIOM server stopped."
 }

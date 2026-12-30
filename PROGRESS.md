@@ -21,5 +21,8 @@
 ## Resume hint
 - Files: index.html, styles.css, app.js, serve.ps1. Data keys: axiom.notes,
   axiom.timers, axiom.activity, axiom.muted. Test server: `pwsh -File serve.ps1`
-  then http://localhost:8123. REPORT.md must distinguish real mic/speaker
+  then http://localhost:8123. Press Ctrl+C to stop the server cleanly. REPORT.md must distinguish real mic/speaker
   tests from test-double checks.
+
+## Known issues fixed
+- **Ctrl+C not stopping server** (fixed 2026-12-30): Added `CancelKeyPress` event handler in serve.ps1 to ensure deterministic shutdown when user presses Ctrl+C. Previously the listener could remain bound or the process would hang.

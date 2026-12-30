@@ -12,7 +12,7 @@ From this folder:
 pwsh -File serve.ps1
 ```
 
-Then open <http://localhost:8123>. (PowerShell's built-in web server also works:
+Then open <http://localhost:8123>. Press **Ctrl+C** in the terminal to stop the server. (PowerShell's built-in web server also works:
 `pwsh -Command "python -m http.server"` if you have Python — the script above
 needs nothing installed.)
 

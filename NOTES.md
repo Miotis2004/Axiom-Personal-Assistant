@@ -49,6 +49,7 @@ division by zero and malformed expressions with specific messages.
 ## Server
 - `serve.ps1` uses `System.Net.HttpListener` on `http://localhost:8123` with a
   path-traversal guard; no installs needed. Any static server also works.
+- **Ctrl+C handling:** the script registers a `CancelKeyPress` event handler that stops the listener cleanly before exit. Without this, Ctrl+C would terminate the process but leave the port bound until garbage collection ran (or fail entirely if the main thread was blocked in `GetContext()`). The handler ensures deterministic shutdown.
 
 ## Speech recognition and the network
 - Documented in README: the app itself makes no network calls, but Chrome/Edge
