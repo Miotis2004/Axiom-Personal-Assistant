@@ -19,15 +19,52 @@ class CommandDispatcher {
     };
   }
 
+  /**
+   * Parse duration from natural language or abbreviated forms.
+   * Handles: "90", "90s", "5m", "1h", "1h30m", "45 seconds", "30 second"
+   * Returns duration in milliseconds, or null if invalid.
+   */
+  parseDuration(str) {
+    let total = 0, matched = false;
+    const re = /(\d+(?:\.\d+)?)\s*(h|hr|hours?|m|min|mins?|minutes?|s|sec|secs|seconds?)?/gi;
+    let m;
+    while ((m = re.exec(str)) !== null) {
+      const n = parseFloat(m[1]);
+      const unit = (m[2] || "m").toLowerCase();
+      matched = true;
+      if (unit.startsWith("h")) total += n * 3600;
+      else if (unit.startsWith("s")) total += n;
+      else total += n * 60;
+    }
+    if (!matched || total <= 0) return null;
+    return Math.round(total * 1000); // Convert to milliseconds
+  }
+
+  /**
+   * Extract timer name from input, removing duration parts.
+   * Preserves capitalization and special characters.
+   */
+  extractTimerName(str) {
+    // Remove all duration patterns (numbers + units)
+    const cleaned = str.replace(/\d+(?:\.\d+)?\s*(?:h|hr|hours?|m|min|mins?|minutes?|s|sec|secs|seconds?)?/gi, "").trim();
+    return cleaned || "timer";
+  }
+
   async dispatch(input) {
     const trimmed = input.trim();
     
-    // Try explicit commands first
-    for (const [name, handler] of Object.entries(this.commands)) {
-      const match = trimmed.match(new RegExp(`^${name}\\s*(.*)`, 'i'));
+    // Try explicit commands first — order matters: check longer names first
+    // to prevent "timers" matching as "timer" + "s"
+    const commandNames = Object.keys(this.commands).sort((a, b) => b.length - a.length);
+    
+    for (const name of commandNames) {
+      const handler = this.commands[name];
+      // Match command at start, followed by space or end-of-string
+      const regex = new RegExp(`^${name}(?:\\s+(.*))?$`, 'i');
+      const match = trimmed.match(regex);
       if (match) {
         try {
-          const result = await handler(match[1].trim());
+          const result = await handler(match[1] ? match[1].trim() : '');
           this.settings.logActivity(input, 'ok');
           return result;
         } catch (e) {
@@ -35,6 +72,13 @@ class CommandDispatcher {
           return { role: 'axiom', text: `Error: ${e.message}` };
         }
       }
+    }
+    
+    // Try natural language timer patterns before falling back to AI
+    const naturalTimerResult = this.tryNaturalLanguageTimer(trimmed);
+    if (naturalTimerResult) {
+      this.settings.logActivity(input, 'ok');
+      return naturalTimerResult;
     }
     
     // Fall back to conversational AI
@@ -49,6 +93,58 @@ class CommandDispatcher {
         text: `I couldn't reach the AI backend. Explicit commands still work.\n\nError: ${e.message}` 
       };
     }
+  }
+
+  /**
+   * Try to parse natural language timer requests like:
+   * - "Set a 30 second timer called Waiting"
+   * - "Start a 5 minute timer for tea"
+   * - "Create a 1 hour reminder named meeting"
+   * Returns result object if matched, null otherwise.
+   */
+  tryNaturalLanguageTimer(input) {
+    // Patterns for natural language timer requests
+    const patterns = [
+      // "Set/Create/Start a X duration timer/reminder called/named Y"
+      /^(?:set|create|start)\s+(?:a\s+)?(.+?)\s+(?:timer|reminder)(?:\s+(?:called|named|for))?\s+(.+)$/i,
+      // "Set a X duration timer" (no name specified)
+      /^(?:set|create|start)\s+(?:a\s+)?(.+?)\s+(?:timer|reminder)$/i
+    ];
+
+    for (const pattern of patterns) {
+      const match = input.match(pattern);
+      if (match) {
+        // Extract duration and name from the match groups
+        let durationStr, name;
+        
+        if (match.length === 3) {
+          // "Set a 30 second timer called Waiting" -> [full, "30 second", "Waiting"]
+          durationStr = match[1];
+          name = match[2];
+        } else {
+          // "Set a 30 second timer" -> [full, "30 second"]
+          durationStr = match[1];
+          name = "timer";
+        }
+
+        const durationMs = this.parseDuration(durationStr);
+        
+        if (!durationMs) {
+          return null; // Not a valid timer request, fall through to AI
+        }
+
+        // Preserve the exact name as provided (including capitalization)
+        const timer = this.settings.addTimer(name, durationMs);
+        
+        return {
+          role: 'axiom',
+          text: `Timer "${name}" started — ${this.formatDuration(durationMs)} on the clock. I will announce it when it fires.`,
+          data: { timer }
+        };
+      }
+    }
+
+    return null;
   }
 
   handleHelp() {
@@ -81,23 +177,47 @@ Ask anything else and I'll try to help using the configured LLM backend.`;
   }
 
   handleTimer(args) {
-    // Parse: timer <duration> <name>
-    const match = args.match(/^(\d+)\s*(second|minute|hour)s?\s+(.+)$/i);
-    if (!match) {
-      throw new Error('Usage: timer <number> <unit> <name>\nExample: timer 5 minutes tea');
+    // Parse duration using browser-compatible logic
+    const durationMs = this.parseDuration(args);
+    
+    if (!durationMs) {
+      throw new Error('Timer usage: timer <duration> [name], e.g. "timer 5 tea" or "timer 30s break". Bare numbers mean minutes.');
     }
 
-    const [, amount, unit, name] = match;
-    const multipliers = { second: 1000, minute: 60000, hour: 3600000 };
-    const durationMs = parseInt(amount) * multipliers[unit.toLowerCase()];
-
+    // Extract name, preserving capitalization
+    const name = this.extractTimerName(args);
+    
     const timer = this.settings.addTimer(name, durationMs);
     
     return {
       role: 'axiom',
-      text: `Timer set: "${name}" for ${amount} ${unit}${parseInt(amount) > 1 ? 's' : ''}.`,
+      text: `Timer "${name}" started — ${this.formatDuration(durationMs)} on the clock. I will announce it when it fires.`,
       data: { timer }
     };
+  }
+
+  /**
+   * Format duration in milliseconds to human-readable string.
+   */
+  formatDuration(ms) {
+    const seconds = Math.floor(ms / 1000);
+    if (seconds < 60) return `${seconds} second${seconds !== 1 ? 's' : ''}`;
+    
+    const minutes = Math.floor(seconds / 60);
+    const remainingSeconds = seconds % 60;
+    
+    if (minutes < 60) {
+      return remainingSeconds > 0 
+        ? `${minutes} minute${minutes !== 1 ? 's' : ''} ${remainingSeconds} second${remainingSeconds !== 1 ? 's' : ''}`
+        : `${minutes} minute${minutes !== 1 ? 's' : ''}`;
+    }
+    
+    const hours = Math.floor(minutes / 60);
+    const remainingMinutes = minutes % 60;
+    
+    return remainingMinutes > 0
+      ? `${hours} hour${hours !== 1 ? 's' : ''} ${remainingMinutes} minute${remainingMinutes !== 1 ? 's' : ''}`
+      : `${hours} hour${hours !== 1 ? 's' : ''}`;
   }
 
   handleTimers() {

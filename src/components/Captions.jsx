@@ -1,7 +1,9 @@
 import React from 'react';
 
-function Captions({ currentUtterance, latestReply }) {
-  const isLongReply = latestReply.length > 280 || latestReply.split('\n').length > 4;
+function Captions({ currentUtterance, latestReply, onReadFullReply }) {
+  if (!currentUtterance && !latestReply) return null;
+
+  const isLongReply = latestReply && (latestReply.length > 280 || latestReply.split('\n').length > 4);
   
   return (
     <div className="captions-section">
@@ -16,9 +18,9 @@ function Captions({ currentUtterance, latestReply }) {
         <div className={`caption caption-reply ${isLongReply ? 'preview-mode' : ''}`}>
           <span className="caption-label axiom">AXIOM</span>
           <div className="reply-content">
-            <p>{latestReply}</p>
-            {isLongReply && (
-              <button className="read-full-btn">
+            <p style={{ whiteSpace: 'pre-wrap' }}>{latestReply}</p>
+            {isLongReply && onReadFullReply && (
+              <button className="read-full-btn" onClick={onReadFullReply}>
                 Read full reply →
               </button>
             )}
