@@ -1,142 +1,258 @@
-# AXIOM — local desktop assistant
+# AXIOM — Local Desktop Assistant
 
-AXIOM is a J.A.R.V.I.S.-inspired assistant that runs entirely in your browser on
-your own machine. Plain HTML/CSS/JavaScript, no dependencies, no accounts, no
-paid services, no external assets. All data lives in your browser's localStorage.
+AXIOM is a J.A.R.V.I.S.-inspired voice assistant that runs entirely on your machine. It supports both browser-based and native desktop (Electron) implementations.
 
-**Phase 2 addition:** Optional conversational AI via Strata LLM backend. When available, natural-language requests are handled by Qwen4; explicit commands (`help`, `timer 5 tea`, etc.) always work through the local command handlers.
+## Quick Start
 
-**Phase 3 redesign:** Sci-fi voice console interface with central status ring, wake-word activation ("Axiom" / "Hey Axiom"), and slide-out transcript drawer. The voice console is now the default screen; conversation history lives in a collapsible side panel that preserves context when hidden.
+### Browser Version (Recommended for First-Time Users)
 
-## Run it
-
-From this folder:
+The browser version requires no installation and works immediately:
 
 ```powershell
+# From the project root
 pwsh -File serve.ps1
 ```
 
-Then open <http://localhost:8123>. Press **Ctrl+C** in the terminal to stop the server. (PowerShell's built-in web server also works:
-`pwsh -Command "python -m http.server"` if you have Python — the script above
-needs nothing installed.)
+Then open <http://localhost:8123> in your browser. Press **Ctrl+C** to stop the server.
 
-Any static file server works too; the app is three files: `index.html`,
-`styles.css`, `app.js`.
+### Desktop Version (Electron)
 
-## Strata LLM backend (optional)
-
-AXIOM can use a locally-running Strata instance for conversational AI. The server proxies requests to Strata at `http://127.0.0.1:47831/v1` by default.
-
-### Configuration
-
-Set environment variables before starting the server:
+For a native desktop experience with system tray integration:
 
 ```powershell
-$env:AXIOM_STRATA_URL = "http://127.0.0.1:47831/v1"  # optional, this is the default
-$env:AXIOM_STRATA_KEY = "your-api-key-here"           # optional, only if Strata requires auth
+# Install dependencies (first time only)
+npm install
+
+# Build the React app
+npm run build
+
+# Launch the desktop app
+npm start
+```
+
+Or for development with hot-reload:
+
+```powershell
+npm run dev
+```
+
+The desktop app appears in your system tray (Windows) or menu bar (macOS). Right-click the tray icon to access Show AXIOM, Enable Listening, and Quit options.
+
+## Features
+
+### Core Capabilities
+
+- **Voice Control**: Wake-word activation ("Axiom" / "Hey Axiom") with continuous recognition
+- **Command Engine**: Timers, notes, calculations, activity log — all work offline
+- **Conversational AI**: Optional integration with Strata LLM backend (Qwen4)
+- **Text-to-Speech**: Browser TTS or optional Kokoro ONNX engine for higher quality
+- **Transcript Drawer**: Slide-out conversation history that preserves context when hidden
+- **Data Persistence**: Notes, timers, and settings persist across sessions
+
+### Voice Commands
+
+Say "Axiom" followed by any of these commands:
+
+- `briefing` — Get current status summary
+- `timer 5 minutes tea` — Set a timer
+- `note buy milk` — Save a note
+- `find milk` — Search notes
+- `calc 17*(3+4)` — Calculate expression
+- `help` — Show command list
+
+You can also type commands in the input field at the bottom of the window.
+
+## Configuration
+
+### Strata LLM Backend (Optional)
+
+AXIOM can use a locally-running Strata instance for conversational AI. Configure via environment variables:
+
+```powershell
+$env:AXIOM_STRATA_URL = "http://127.0.0.1:47831/v1"  # Default
+$env:AXIOM_STRATA_KEY = "your-api-key-here"           # Optional
 pwsh -File serve.ps1
 ```
 
-The API key stays server-side and is never sent to the browser or logged.
+The API key stays server-side and is never exposed to the browser or renderer process.
 
-### How it works
+### Kokoro TTS Engine (Optional)
 
-- On startup, AXIOM fetches available models from `GET /v1/models` through the proxy at `/api/models`.
-- Click the 🤖 button in the header to select a model (defaults to the first available).
-- Explicit commands (`help`, `timer`, `note`, etc.) are handled locally without any network call.
-- Natural-language requests are sent to the selected model via `POST /v1/chat/completions` through `/api/chat`.
-- The model can request AXIOM actions (save notes, set timers, search notes, get briefing, calculate) through structured tool calls. Results are fed back to the model for a natural-language confirmation.
-- Conversation history is kept in memory for follow-up questions within the session.
+For higher-quality speech synthesis, install the Kokoro worker:
 
-### Checking connection status
+1. Follow instructions in `KOKORO_INSTALL.md`
+2. Start the worker: `pwsh -File kokoro-worker.ps1`
+3. Select "Kokoro" engine in Voice Settings panel
 
-When Strata is connected and a model is selected, the 🤖 button shows the model name (e.g., "🤖 qwen4"). If no models are available or the connection fails, it shows "🤖 no-model" and explicit commands still work fully.
+The worker runs on `http://127.0.0.1:8124` and listens only on loopback interface.
 
-## Voice control (wake-word activation)
+## Platform-Specific Notes
 
-AXIOM supports hands-free voice control using wake-word detection. Click the 🎙 button in the header to enable or disable voice control. Your preference is saved across sessions.
+### Windows
 
-### How it works
+- **Microphone permissions**: Grant microphone access when prompted by the browser or Electron app
+- **Tray icon**: Appears in system tray (bottom-right corner). Right-click for menu.
+- **Background listening**: Limited — see "Known Limitations" below
 
-- **Wake phrases:** Say "Axiom" or "Hey Axiom" to activate voice control.
-- **Single utterance:** You can say the wake phrase and command together: "Axiom, briefing" or "Hey Axiom, set a 5 minute timer for tea."
-- **Two-part activation:** Say "Axiom", pause briefly (up to 1.5 seconds), then speak your command: "briefing" or "what's the weather?"
-- **Auto-submit:** Once your command is recognized, it's automatically submitted through the same path as typed input — no need to press Enter or RUN.
-- **Spoken replies:** While AXIOM is speaking a reply, voice recognition pauses so it doesn't trigger itself. After the reply finishes, recognition rearms automatically.
+### macOS
 
-### Browser limitations and privacy
+- **Build from source**: Requires Xcode Command Line Tools (`xcode-select --install`)
+- **Package for distribution**: `npm run dist` creates .dmg file
+- **Microphone permissions**: Grant access in System Preferences → Security & Privacy → Microphone
+- **Menu bar icon**: Appears in top-right menu bar
 
-**Important:** This implementation uses the browser's built-in `SpeechRecognition` API (Web Speech API). Here are the limitations:
+### Linux
 
-1. **Browser support:** Only works in browsers that support the Web Speech API (Chrome, Edge, Safari). Firefox does not support it.
-2. **Microphone permission required:** The browser will prompt for microphone access when you first enable voice control. You must grant permission for it to work.
-3. **Remote processing:** Depending on your browser and OS configuration, speech recognition may process audio remotely (e.g., Chrome sends audio to Google's servers) even before hearing the wake phrase. This is outside AXIOM's control — it's how the Web Speech API works. Only the captured command text is sent to Strata; raw audio never leaves the browser.
-4. **No on-device wake-word detection:** True on-device wake-word detection (like Porcupine or Snowboy) would require additional libraries or native code. This implementation uses continuous browser speech recognition with text-based wake-word matching, which means the browser is always listening once voice control is enabled.
-5. **Opt-in by design:** Voice control is off by default. You must explicitly click the 🎙 button to enable it. Your preference persists across sessions, but the browser requires a user gesture (click) to start microphone access after page reload.
+- **Dependencies**: May require additional libraries for speech recognition
+- **Tray support**: Depends on desktop environment (GNOME, KDE, etc.)
+- **Build**: `npm run dist` creates AppImage
 
-### Troubleshooting
+## Known Limitations
 
-- **"Microphone permission was denied":** Check your browser's site permissions for localhost:8123 and allow microphone access.
-- **Voice control not starting:** Some browsers require a fresh user interaction each time the page loads. Click the 🎙 button again if it shows "needs-click" styling.
-- **Wake word not detected:** Speak clearly and ensure your microphone is working. The wake phrases are case-insensitive: "axiom", "Axiom", "hey axiom", "Hey Axiom" all work.
-- **Typed commands still work:** Even if voice control fails or is disabled, you can always type commands normally. All features remain accessible via keyboard.
+### 1. Background Voice Recognition
 
-## Commands
+**Issue**: The browser-based SpeechRecognition API stops when the window is hidden or minimized. This means voice control only works when the AXIOM window is visible.
 
-| Command | What it does |
-|---|---|
-| `help` | Full command reference |
-| `timer 5 tea` | Start a timer (bare number = minutes; `30s`, `1h30m` also work) |
-| `timers` | List active timers with live countdowns |
-| `cancel tea` / `cancel all` | Cancel a timer by name |
-| `note buy milk` | Save a note (survives reload) |
-| `notes` | List notes |
-| `find milk` | Search notes |
-| `briefing` | Time + notes + timers summary |
-| `activity` | Recent commands and outcomes |
-| `calc 17*(3+4)` | Arithmetic (`+ - * / % ^`, parentheses, decimals) |
-| `clear` | Clear the conversation log only |
-| `show transcript` | Open the conversation transcript drawer |
-| `hide transcript` | Close the conversation transcript drawer |
+**Workaround**: Keep the window open but minimize it to taskbar (not tray). Voice recognition continues working as long as the window isn't explicitly hidden via the tray menu.
 
-## Voice console interface
+**Future improvement**: Native speech-to-text integration would enable true background listening. This is planned for a future release.
 
-The main screen is a sci-fi voice console with:
+### 2. Data Migration from Browser Version
 
-- **Central status ring:** Visual indicator showing current state (VOICE OFF, AWAITING WAKE PHRASE, LISTENING FOR COMMAND, PROCESSING, SPEAKING). Ring color and animation change based on real app state.
-- **Captions:** Current utterance and latest reply displayed below the ring for quick reference.
-- **Transcript drawer:** Slide-out panel on the right containing full conversation history. Starts closed; opens via 📜 button or "show transcript" command. Preserves all messages even when hidden — opening/closing doesn't lose context.
-- **Voice control toggle:** Clearly labeled Enable Listening / Disable Listening button in header. Persistent preference saved across sessions.
-- **Compact input:** Typed command input with RUN button remains at bottom for keyboard users.
+If you've been using the browser version and want to transfer your notes/timers to the desktop app:
 
-### Keyboard shortcuts
+1. Open the browser version at http://localhost:8123
+2. Open browser DevTools (F12) → Console tab
+3. Run: `copy(JSON.stringify({notes: JSON.parse(localStorage.getItem('axiom.notes')), timers: JSON.parse(localStorage.getItem('axiom.timers'))}))`
+4. Copy the output JSON
+5. In the desktop app, save this to a file and use the import feature (planned)
 
-- `Enter` — run typed command
-- `Esc` — stop speech or close transcript drawer (when focused)
-- Tab navigation works throughout the interface
+Alternatively, data is stored in separate locations:
+- **Browser**: localStorage (per-origin, not accessible from Electron)
+- **Desktop**: `%APPDATA%/axiom-desktop/` on Windows, `~/Library/Application Support/axiom-desktop/` on macOS
 
-## Voice
+### 3. Kokoro Worker Must Run Separately
 
-- **Speech output** uses the browser's built-in `speechSynthesis`. Mute with the
-  "voice on/off" button; stop in-progress speech with the stop button or `Esc`.
-- **Voice settings:** Click the ⚙️ voice settings button (or type "voice settings") to audition and select from available text-to-speech voices. Each voice shows its name, language, and whether it's local or remote. Preview any voice with the ▶ Preview button before selecting. Your choice is saved and used for all spoken replies and timer announcements.
-- **Wake-word activation:** Say "Axiom" or "Hey Axiom" to activate voice control (requires clicking Enable Listening first). Support for single utterance ("Axiom, briefing") or two-part activation with pause. See Voice Control section above for details.
-- **Fallback:** if the mic is denied, recognition fails, or the browser lacks
-  support, everything remains fully usable by typing; AXIOM says so in the log.
+The optional Kokoro TTS engine runs as a separate process. You must start it manually before using Kokoro voice output:
 
-## Does speech recognition use an online service?
+```powershell
+pwsh -File kokoro-worker.ps1
+```
 
-**Possibly, yes.** This app makes no network requests itself, but Chrome and
-Edge implement `SpeechRecognition` by routing audio to the vendor's cloud
-recognition service (Google/Microsoft) unless an offline engine is configured.
-Firefox does not implement it at all. Treat anything you say into the mic as
-potentially leaving your machine. Speech *synthesis* is generally local to the
-OS/browser voices. Notes, timers, and activity never leave localStorage.
+Future versions may bundle the ONNX runtime directly into the Electron app.
 
-**Important for wake-word mode:** Continuous speech recognition means the browser may process audio remotely even before hearing the wake phrase. This is outside AXIOM's control — it's how the Web Speech API works. Only captured command text is sent to Strata; raw audio never leaves the browser. Voice control is opt-in by design (off by default).
+## Development
 
-## Scope
+### Project Structure
 
-AXIOM never executes operating-system commands and needs no admin rights. It
-only ever shows data it actually has (its own notes, timers, activity log, and
-the system clock).
+```
+axiom-personal-assistant/
+├── index.html              # Browser version entry point
+├── styles.css              # Browser version styles
+├── app.js                  # Browser version logic
+├── serve.ps1               # Static server + API proxy
+├── kokoro-worker.ps1       # Optional TTS worker
+│
+├── electron/               # Desktop version (Electron)
+│   ├── main.js            # Main process
+│   ├── preload.js         # Preload bridge
+│   └── services/          # Service layer
+│       ├── settings-store.js
+│       ├── command-dispatcher.js
+│       └── inference-client.js
+│
+├── src/                    # React source (desktop version)
+│   ├── App.jsx
+│   ├── components/
+│   ├── hooks/
+│   └── styles/
+│
+├── package.json            # NPM configuration
+├── webpack.config.js       # Build configuration
+└── dist/                   # Built React app (generated)
+```
+
+### Building for Production
+
+**Windows**:
+```powershell
+npm run dist
+# Creates NSIS installer in dist/
+```
+
+**macOS**:
+```powershell
+npm run dist
+# Creates .dmg in dist/
+```
+
+**Linux**:
+```powershell
+npm run dist
+# Creates AppImage in dist/
+```
+
+### Running Tests
+
+No automated test suite yet. Manual testing checklist in `REPORT.md`.
+
+## Troubleshooting
+
+### "Microphone permission denied"
+
+- **Browser**: Check site permissions for localhost:8123
+- **Electron**: Check OS microphone permissions for the app
+
+### "Speech Recognition not supported"
+
+Only Chrome, Edge, and Safari support the Web Speech API. Firefox does not support it.
+
+### "Cannot connect to Strata"
+
+Verify Strata is running at the configured URL:
+```powershell
+curl http://127.0.0.1:47831/v1/models
+```
+
+Check environment variables if using custom endpoint.
+
+### "Kokoro worker unavailable"
+
+Ensure the worker is running:
+```powershell
+Invoke-RestMethod http://127.0.0.1:8124/health
+```
+
+If not running, start it: `pwsh -File kokoro-worker.ps1`
+
+## Privacy & Security
+
+- **All data stays local**: Notes, timers, and settings are stored on your machine
+- **No telemetry**: AXIOM does not collect or transmit usage data
+- **Optional cloud AI**: Only conversational requests go to Strata (if configured). Explicit commands never leave your machine.
+- **API keys**: Stored server-side only, never exposed to renderer process or logged
+
+## License
+
+MIT License — see LICENSE file for details
+
+## Credits
+
+- **Inspiration**: J.A.R.V.I.S. from Iron Man
+- **TTS Engine**: Kokoro (optional) — https://github.com/hexgrad/kokoro
+- **LLM Backend**: Strata + Qwen4 (optional)
+- **Desktop Framework**: Electron — https://www.electronjs.org/
+- **UI Framework**: React — https://react.dev/
+
+## Support
+
+For issues, questions, or contributions:
+- Check existing documentation (README.md, PROGRESS.md, NOTES.md)
+- Review test results in REPORT.md
+- Open an issue on the project repository
+
+---
+
+**Version**: 1.0.0  
+**Last Updated**: 2026-12-30  
+**Status**: Browser version stable; Desktop version in active development

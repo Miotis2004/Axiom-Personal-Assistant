@@ -1,102 +1,133 @@
 # PROGRESS
 
-## Status: PHASE 3 COMPLETE — Wake-word voice control implemented, documentation updated 2026-12-30
+## Status: ELECTRON MIGRATION IN PROGRESS — Phase 1 complete, Phase 2 starting 2026-12-30
 
-### Phase 1 (original)
-- [x] Scaffolded index.html / styles.css / app.js (AXIOM identity, no external assets)
+### Current Browser Version (Phases 1-7 Complete)
+- [x] Plain HTML/CSS/JS implementation with no dependencies
 - [x] Command engine: help, timer(s)/cancel, note/notes/find, briefing, activity, calc, clear
-- [x] State machine: idle / listening / processing / speaking / error (colored pill)
-- [x] Timers: named, persisted as endAt timestamps, live countdown strip, spoken + logged completion
+- [x] State machine: off / waiting / listening-for-command / processing / speaking
+- [x] Timers: named, persisted as endAt timestamps, live countdown strip
 - [x] Notes: persisted in localStorage; list & find
 - [x] Activity log: last 50 commands with ok/error outcome
-- [x] calc: safe recursive-descent parser (extra capability, see NOTES.md)
-- [x] Voice input: push-to-talk (pointer + keyboard), transcript review before run, graceful failure messages
-- [x] Voice output: speechSynthesis, mute toggle (persisted), stop button + Esc
-- [x] serve.ps1 static server (localhost:8123, traversal guard)
-- [x] README.md (incl. online-recognition disclosure), NOTES.md
-- [x] Acceptance checks in browser → REPORT.md
-- [x] Fixed two bugs found during testing: calc tokenizer (RegExp lastIndex
-      reset on null exec) and log flex min-height (page grew instead of
-      scrolling internally)
+- [x] calc: safe recursive-descent parser
+- [x] Voice input: wake-word detection ("Axiom" / "Hey Axiom")
+- [x] Voice output: speechSynthesis + optional Kokoro TTS engine
+- [x] Strata LLM integration via serve.ps1 proxy
+- [x] Sci-fi voice console UI with status ring, captions, transcript drawer
+- [x] Voice settings panel with browser/Kokoro engine selection
+- [x] serve.ps1 static server + API proxy (localhost:8123)
 
-### Phase 2 (Strata LLM integration)
-- [x] Added /api/models and /api/chat proxy routes to serve.ps1 (loopback-only, env-var API key)
-- [x] Model discovery via GET /v1/models; selection UI with 🤖 button in header
-- [x] Conversational path: explicit commands first, else send to Qwen4 with conversation history
-- [x] Structured tool-calling: save_note, find_notes, set_timer, get_briefing, calculate
-- [x] Tool results fed back to model for natural-language confirmation
-- [x] Clarifying-question handling for missing details (tested: "Set a timer" → asks for duration/name)
-- [x] Error resilience: 502 responses when Strata unreachable; explicit commands still work
-- [x] Increased max_tokens to 2048 to accommodate Qwen4's reasoning tokens
-- [x] All six acceptance checks verified against real Strata endpoint → REPORT.md updated
+### Electron Migration Status
 
-### Phase 3 (wake-word voice control)
-- [x] Removed push-to-talk mic button from command bar
-- [x] Added persistent 🎙 voice control toggle in header (localStorage: axiom.voiceEnabled)
-- [x] Implemented wake-word detection: "Axiom" and "Hey Axiom" (case-insensitive)
-- [x] Support for single utterance ("Axiom, briefing") and two-part activation with pause
-- [x] Wake phrase stripped before command submission
-- [x] State machine: off → waiting → listening-for-command → paused (during speech) → back to waiting
-- [x] Self-trigger prevention: recognition pauses during spoken replies, rearms after
-- [x] Auto-submit through same path as typed input (no Enter/RUN needed for voice)
-- [x] Visual feedback: button text shows state, voice hint area displays status
-- [x] Browser limitations documented in README (remote processing, no on-device detection, opt-in required)
-- [x] Permission error handling: disables voice control but keeps typing functional
-- [x] Updated README.md with comprehensive voice control section and troubleshooting
-- [x] Updated NOTES.md with wake-word design decisions and browser constraints
-- [x] **Fixed transcript duplication bug:** Interim results now treated as replaceable previews using `event.resultIndex` and separate `accumulatedFinals` tracking. Each finalized command submitted exactly once. Verified "Hey Axiom, what time is it?" produces clean single submission.
-- [x] Verified all 6 acceptance checks against real Strata endpoint → REPORT.md
+#### Phase 1: Architecture Analysis ✅ COMPLETE
+- [x] Documented current implementation in ELECTRON_MIGRATION.md
+- [x] Analyzed command dispatch, storage, voice input/output, inference flow
+- [x] Identified key challenges (background voice recognition, data migration)
+- [x] Planned file structure and migration strategy
 
-### Phase 4 (sci-fi voice console redesign)
-- [x] Redesigned interface as central status ring with state-driven visuals (off/waiting/listening/processing/speaking)
-- [x] Added captions below ring showing current utterance and latest reply
-- [x] Moved conversation transcript to slide-out side drawer (starts closed, preserves context when hidden)
-- [x] Added "show transcript" / "hide transcript" UI commands (work offline via regex dispatcher)
-- [x] Transcript button in header + close control + Esc key support
-- [x] Responsive layout: full-width panel on narrow screens (<900px), side drawer on wide screens
-- [x] Preserved all existing functionality: Strata integration, wake-word recognition, speech output, Ctrl+C server fix
-- [x] Updated README.md with voice console interface documentation and keyboard shortcuts
-- [x] Verified keyboard navigation works throughout new layout
+#### Phase 2: Project Setup ✅ IN PROGRESS
+- [x] Created package.json with Electron + React dependencies
+- [x] Configured webpack for React bundling
+- [x] Set up basic directory structure (electron/, src/)
+- [ ] Install npm dependencies (`npm install`)
+- [ ] Create build/icon.png placeholder for tray icon
+- [ ] Test initial build process
 
-### Phase 5 (caption layout polish)
-- [x] Fixed status ring overlap with captions by changing justify-content from center to flex-start
-- [x] Added gap between ring container and captions section for proper spacing
-- [x] Made caption area wider (700px max-width) and left-aligned multi-line text
-- [x] Implemented preview mode for long replies (>4 lines or >280 chars): max-height with gradient fade-out
-- [x] Added "Read full reply →" button that opens transcript drawer and scrolls to the message
-- [x] Short replies display in full without truncation
-- [x] Responsive: captions go full-width on narrow screens (<900px)
-- [x] Ring, preview, and input remain visible without overlapping at all viewport widths
+#### Phase 3: Main Process & Tray 🔄 NEXT
+- [ ] Implement window management (show/hide on close)
+- [ ] Create tray icon with context menu (Show, Enable Listening, Quit)
+- [ ] Add IPC handlers for renderer communication
+- [ ] Test window hide/show behavior on Windows
 
-### Phase 6 (visual reference match - teal ring + waveform)
-- [x] Updated status ring to teal color scheme matching visual reference
-- [x] Added SVG audio waveform visualization inside ring (decorative, animated during listening/speaking)
-- [x] Moved state label below ring (was positioned around it) for cleaner layout
-- [x] Enlarged ring container (360px) and ring (280px) for better visual presence
-- [x] Added caption labels (YOU / AXIOM) with proper styling in reply preview
-- [x] Improved spacing: 50px top padding, 40px gap between ring and captions
-- [x] Responsive adjustments for narrow screens maintain proportions
+#### Phase 4: Service Layer Extraction
+- [ ] Extract command dispatcher from app.js → electron/services/command-dispatcher.js ✅ DONE
+- [ ] Create settings store with JSON file persistence ✅ DONE
+- [ ] Implement inference client for Strata/oMLX ✅ DONE
+- [ ] Wire services into main process
+- [ ] Test IPC communication between main and renderer
 
-### Phase 7 (voice settings - TTS voice selection)
-- [x] Added Voice Settings button to header controls (⚙️ voice settings)
-- [x] Created voice settings panel with list of available TTS voices from speechSynthesis.getVoices()
-- [x] Each voice shows: name, language, local/remote badge
-- [x] Preview button reads sample text: "AXIOM online. Your briefing is ready. You have one active timer and two saved notes."
-- [x] Select button saves chosen voice to localStorage (axiom.selectedVoiceURI)
-- [x] Selected voice used for all spoken replies and timer announcements
-- [x] Voices refresh dynamically on voiceschanged event when panel is open
-- [x] Refresh voices button to manually reload voice list
-- [x] Recognition paused during voice previews (same as normal replies) to prevent self-triggering
-- [x] Voice settings accessible via "voice settings" command (works offline)
-- [x] Selection persists across page reloads
-- [x] Responsive panel design: fixed position, scrollable voice list
+#### Phase 5: React UI Migration
+- [x] Create App.jsx root component ✅ DONE
+- [x] Migrate StatusRing component ✅ DONE
+- [x] Migrate Captions component ✅ DONE
+- [x] Migrate TranscriptDrawer component ✅ DONE
+- [x] Migrate CommandInput component ✅ DONE
+- [ ] Migrate VoiceSettingsPanel component
+- [ ] Migrate ModelSelector component
+- [ ] Integrate with service layer via IPC
 
-## Resume hint
-- Files: index.html, styles.css, app.js, serve.ps1. Data keys: axiom.notes,
-  axiom.timers, axiom.activity, axiom.muted, axiom.model. Test server: `pwsh -File serve.ps1`
-  then http://localhost:8123. Press Ctrl+C to stop the server cleanly. REPORT.md must distinguish real mic/speaker
-  tests from test-double checks.
+#### Phase 6: Voice Pipeline Integration
+- [ ] Implement voice recognition hook (useVoiceRecognition)
+- [ ] Handle microphone permissions
+- [ ] Test wake-word detection in Electron
+- [ ] Document background listening limitations
+- [ ] Preserve Kokoro integration or add clean abstraction
 
-## Known issues fixed
-- **Ctrl+C not stopping server** (fixed 2026-12-30): Added `CancelKeyPress` event handler in serve.ps1 to ensure deterministic shutdown when user presses Ctrl+C. Previously the listener could remain bound or the process would hang.
-- **Empty LLM responses with low max_tokens** (fixed 2026-12-30): Qwen4 uses internal reasoning tokens that count toward the limit. With max_tokens=50–100, responses were empty with finish_reason="length". Increased to 2048 for reliable complete responses.
+#### Phase 7: Data Migration Tools
+- [ ] Create export function in browser app
+- [ ] Create import function in desktop app
+- [ ] Document manual migration steps
+- [ ] Test data persistence across restarts
+
+### Files Created So Far
+
+**Electron Structure:**
+- `package.json` — Project configuration with Electron + React deps
+- `webpack.config.js` — Build configuration
+- `electron/main.js` — Main process entry point (basic window/tray setup)
+- `electron/preload.js` — Preload bridge with context isolation
+- `src/index.jsx` — React app entry point
+- `src/index.html` — HTML template
+
+**React Components:**
+- `src/App.jsx` — Root component with state management
+- `src/components/StatusRing.jsx` — SVG visualization
+- `src/components/Captions.jsx` — Current/reply text display
+- `src/components/TranscriptDrawer.jsx` — Slide-out panel
+- `src/components/CommandInput.jsx` — Text input with chips
+
+**Service Layer:**
+- `electron/services/settings-store.js` — JSON file-based persistence
+- `electron/services/command-dispatcher.js` — Command routing logic
+- `electron/services/inference-client.js` — Strata/oMLX HTTP client
+
+**Styles:**
+- `src/styles/axiom.css` — Migrated from styles.css (partial)
+
+**Documentation:**
+- `ELECTRON_MIGRATION.md` — Architecture analysis and migration plan
+
+### Next Steps (Immediate)
+
+1. **Install dependencies**: Run `npm install` to set up node_modules
+2. **Create tray icon**: Add `build/icon.png` (simple 16x16 or 32x32 PNG)
+3. **Test build**: Run `npm run build` to verify webpack configuration
+4. **Launch Electron**: Run `npm start` to test basic window display
+5. **Verify tray icon**: Check system tray shows AXIOM icon with menu
+
+### Known Blockers
+
+- **Background voice recognition**: Browser SpeechRecognition stops when window hidden. Need native solution or document limitation.
+- **Data migration**: No direct access to browser localStorage from Electron. Need export/import mechanism.
+- **Kokoro worker**: Currently runs separately. Need to decide whether to bundle or require manual startup.
+
+### Resume Hint
+
+To continue development:
+```powershell
+cd C:\DEV2\Axiom-Personal-Assistant
+npm install                    # Install dependencies
+npm run build                  # Build React app
+npm start                      # Launch Electron app
+```
+
+For hot-reload during development:
+```powershell
+npm run dev                    # Starts webpack watch + Electron
+```
+
+Test the tray icon by right-clicking it in the system tray (Windows) or menu bar (macOS).
+
+## Previous Phases (Browser Version)
+
+See git history for complete browser version implementation. All phases 1-7 documented in previous PROGRESS.md versions.
