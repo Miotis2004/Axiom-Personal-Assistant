@@ -50,6 +50,19 @@ division by zero and malformed expressions with specific messages.
 - `serve.ps1` uses `System.Net.HttpListener` on `http://localhost:8123` with a
   path-traversal guard; no installs needed. Any static server also works.
 - **Ctrl+C handling:** the script registers a `CancelKeyPress` event handler that stops the listener cleanly before exit. Without this, Ctrl+C would terminate the process but leave the port bound until garbage collection ran (or fail entirely if the main thread was blocked in `GetContext()`). The handler ensures deterministic shutdown.
+- **Phase 2: Strata proxy routes.** Added `/api/models` and `/api/chat` endpoints that proxy to the Strata LLM backend at `http://127.0.0.1:47831/v1` (configurable via `AXIOM_STRATA_URL` env var). Optional API key via `AXIOM_STRATA_KEY` stays server-side only. Both routes return JSON errors with 502 status when Strata is unreachable, so the frontend can explain the problem and fall back to explicit commands.
+
+## Phase 2: Conversational AI design
+- **Explicit commands first.** The regex dispatcher runs before any LLM call. Commands like `help`, `timer 5 tea`, `note buy milk` never touch the network — they're instant and work offline.
+- **LLM fallback for natural language.** When no explicit command matches, the request goes to Qwen4 through the proxy. This preserves the original behavior while adding conversational capability.
+- **Tool calling for actions.** The model can request five operations: `save_note`, `find_notes`, `set_timer`, `get_briefing`, `calculate`. Each maps directly to an existing command handler. Results are fed back to the model so it can confirm what actually happened (e.g., "I saved your note about the spare keys" rather than guessing).
+- **Clarifying questions.** The system prompt instructs the model to ask for missing details instead of guessing. Tested: "Set a timer" → "How long should the timer be, and what would you like to name it?"
+- **Conversation history.** Kept in memory (not localStorage) with a 20-message limit. Follow-up questions work within a session but don't persist across reloads — this keeps the privacy story simple ("nothing leaves this machine except optional LLM requests") while still supporting multi-turn dialogue.
+- **Model selection UI.** A 🤖 button in the header opens a panel listing available models from `GET /v1/models`. Selection persists in localStorage under `axiom.model`. Default is the first available model.
+- **Error resilience.** If Strata is down or no model is selected, the error message explains the problem and points users to explicit commands. The app remains fully functional for timers, notes, briefing, calc, and activity log without any LLM dependency.
+
+## Why max_tokens = 2048?
+Qwen4 uses reasoning tokens internally (visible in `usage.completion_tokens_details.reasoning_tokens`). With low limits like 50–100, the model exhausts its budget on reasoning and returns empty content with `finish_reason: "length"`. At 2048, there's enough room for both reasoning (~50–100 tokens typical) and a substantive response. Tested across simple greetings, tool calls, and follow-up questions — all produce complete responses.
 
 ## Speech recognition and the network
 - Documented in README: the app itself makes no network calls, but Chrome/Edge

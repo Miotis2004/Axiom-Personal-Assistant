@@ -4,6 +4,8 @@ AXIOM is a J.A.R.V.I.S.-inspired assistant that runs entirely in your browser on
 your own machine. Plain HTML/CSS/JavaScript, no dependencies, no accounts, no
 paid services, no external assets. All data lives in your browser's localStorage.
 
+**Phase 2 addition:** Optional conversational AI via Strata LLM backend. When available, natural-language requests are handled by Qwen4; explicit commands (`help`, `timer 5 tea`, etc.) always work through the local command handlers.
+
 ## Run it
 
 From this folder:
@@ -18,6 +20,35 @@ needs nothing installed.)
 
 Any static file server works too; the app is three files: `index.html`,
 `styles.css`, `app.js`.
+
+## Strata LLM backend (optional)
+
+AXIOM can use a locally-running Strata instance for conversational AI. The server proxies requests to Strata at `http://127.0.0.1:47831/v1` by default.
+
+### Configuration
+
+Set environment variables before starting the server:
+
+```powershell
+$env:AXIOM_STRATA_URL = "http://127.0.0.1:47831/v1"  # optional, this is the default
+$env:AXIOM_STRATA_KEY = "your-api-key-here"           # optional, only if Strata requires auth
+pwsh -File serve.ps1
+```
+
+The API key stays server-side and is never sent to the browser or logged.
+
+### How it works
+
+- On startup, AXIOM fetches available models from `GET /v1/models` through the proxy at `/api/models`.
+- Click the 🤖 button in the header to select a model (defaults to the first available).
+- Explicit commands (`help`, `timer`, `note`, etc.) are handled locally without any network call.
+- Natural-language requests are sent to the selected model via `POST /v1/chat/completions` through `/api/chat`.
+- The model can request AXIOM actions (save notes, set timers, search notes, get briefing, calculate) through structured tool calls. Results are fed back to the model for a natural-language confirmation.
+- Conversation history is kept in memory for follow-up questions within the session.
+
+### Checking connection status
+
+When Strata is connected and a model is selected, the 🤖 button shows the model name (e.g., "🤖 qwen4"). If no models are available or the connection fails, it shows "🤖 no-model" and explicit commands still work fully.
 
 ## Commands
 

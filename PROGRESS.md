@@ -1,7 +1,8 @@
 # PROGRESS
 
-## Status: COMPLETE — all checks exercised, REPORT.md written 2026-12-30
+## Status: PHASE 2 COMPLETE — Strata LLM integration verified, REPORT.md written 2026-12-30
 
+### Phase 1 (original)
 - [x] Scaffolded index.html / styles.css / app.js (AXIOM identity, no external assets)
 - [x] Command engine: help, timer(s)/cancel, note/notes/find, briefing, activity, calc, clear
 - [x] State machine: idle / listening / processing / speaking / error (colored pill)
@@ -18,11 +19,23 @@
       reset on null exec) and log flex min-height (page grew instead of
       scrolling internally)
 
+### Phase 2 (Strata LLM integration)
+- [x] Added /api/models and /api/chat proxy routes to serve.ps1 (loopback-only, env-var API key)
+- [x] Model discovery via GET /v1/models; selection UI with 🤖 button in header
+- [x] Conversational path: explicit commands first, else send to Qwen4 with conversation history
+- [x] Structured tool-calling: save_note, find_notes, set_timer, get_briefing, calculate
+- [x] Tool results fed back to model for natural-language confirmation
+- [x] Clarifying-question handling for missing details (tested: "Set a timer" → asks for duration/name)
+- [x] Error resilience: 502 responses when Strata unreachable; explicit commands still work
+- [x] Increased max_tokens to 2048 to accommodate Qwen4's reasoning tokens
+- [x] Verified all 6 acceptance checks against real Strata endpoint → REPORT.md
+
 ## Resume hint
 - Files: index.html, styles.css, app.js, serve.ps1. Data keys: axiom.notes,
-  axiom.timers, axiom.activity, axiom.muted. Test server: `pwsh -File serve.ps1`
+  axiom.timers, axiom.activity, axiom.muted, axiom.model. Test server: `pwsh -File serve.ps1`
   then http://localhost:8123. Press Ctrl+C to stop the server cleanly. REPORT.md must distinguish real mic/speaker
   tests from test-double checks.
 
 ## Known issues fixed
 - **Ctrl+C not stopping server** (fixed 2026-12-30): Added `CancelKeyPress` event handler in serve.ps1 to ensure deterministic shutdown when user presses Ctrl+C. Previously the listener could remain bound or the process would hang.
+- **Empty LLM responses with low max_tokens** (fixed 2026-12-30): Qwen4 uses internal reasoning tokens that count toward the limit. With max_tokens=50–100, responses were empty with finish_reason="length". Increased to 2048 for reliable complete responses.

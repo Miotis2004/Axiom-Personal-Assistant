@@ -23,6 +23,7 @@
         <span class="dot"></span><span id="status-text">IDLE</span>
       </div>
       <div class="voice-controls">
+        <button id="btn-model" class="icon-btn" type="button" title="Select LLM model">🤖 model</button>
         <button id="btn-mute" class="icon-btn" type="button" title="Mute / unmute speech" aria-pressed="false">🔊 voice on</button>
         <button id="btn-stop" class="icon-btn hidden" type="button" title="Stop speaking">⏹ stop</button>
       </div>
@@ -35,6 +36,11 @@
 
   <footer class="dock">
     <div id="voice-hint" class="voice-hint hidden"></div>
+    <div id="model-panel" class="model-panel hidden">
+      <p class="model-panel-title">Available models from Strata:</p>
+      <div id="model-list" class="model-list"></div>
+      <button id="btn-model-close" class="icon-btn" type="button">close</button>
+    </div>
     <div class="chips" id="chips">
       <button class="chip" data-cmd="help" type="button">help</button>
       <button class="chip" data-cmd="briefing" type="button">briefing</button>

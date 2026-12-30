@@ -1,5 +1,6 @@
 /* AXIOM — local desktop assistant.
-   Plain JavaScript, no dependencies, no network. All data stays in localStorage. */
+   Plain JavaScript, no dependencies. All data stays in localStorage.
+   Phase 2: optional Strata LLM backend for conversational AI. */
 "use strict";
 
 /* ============================ storage ============================ */
@@ -30,11 +31,15 @@ const runBtn     = $("#btn-run");
 const micBtn     = $("#btn-mic");
 const muteBtn    = $("#btn-mute");
 const stopBtn    = $("#btn-stop");
+const modelBtn   = $("#btn-model");
 const statusPill = $("#status-pill");
 const statusText = $("#status-text");
 const timerStrip = $("#timer-strip");
 const voiceHint  = $("#voice-hint");
 const chipsEl    = $("#chips");
+const modelPanel = $("#model-panel");
+const modelList  = $("#model-list");
+const modelClose = $("#btn-model-close");
 
 /* ============================ state machine ============================ */
 
@@ -482,10 +487,9 @@ function runCommand(raw) {
       if (m) { result = c.run(m); break; }
     }
     if (!result) {
-      result = {
-        ok: false,
-        text: "I don't know “" + text + "”. Try: help — I can run timers, notes, briefings, activity, and calc."
-      };
+      // No explicit command matched — try the LLM backend if available.
+      handleLLMRequest(text);
+      return;
     }
     logActivity(text, result.ok ? "ok" : "error");
     if (result.ok && result.text) {
@@ -501,6 +505,270 @@ function runCommand(raw) {
       setTimeout(() => { if (state === "error") setState("idle"); }, 4000);
     }
   }, 220);
+}
+
+/* ============================ LLM backend (Strata) ============================ */
+
+let selectedModel = store.get("model", null);
+let availableModels = [];
+let conversationHistory = []; // [{role, content}, ...] — kept in memory for follow-ups
+const MAX_HISTORY = 20; // limit context window
+
+// Tool definitions for the model to call AXIOM actions
+const AXIOM_TOOLS = [
+  {
+    type: "function",
+    function: {
+      name: "save_note",
+      description: "Save a note that will persist across page reloads. Use when the user asks you to remember something.",
+      parameters: {
+        type: "object",
+        properties: {
+          text: { type: "string", description: "The note content to save" }
+        },
+        required: ["text"]
+      }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "find_notes",
+      description: "Search saved notes by keyword. Use when the user asks where something is or wants to recall a note.",
+      parameters: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "Keyword to search for in notes" }
+        },
+        required: ["query"]
+      }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "set_timer",
+      description: "Start a named timer. Use when the user asks to set a timer or reminder.",
+      parameters: {
+        type: "object",
+        properties: {
+          duration_seconds: { type: "integer", description: "Duration in seconds" },
+          name: { type: "string", description: "Name for the timer" }
+        },
+        required: ["duration_seconds", "name"]
+      }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "get_briefing",
+      description: "Get a briefing with current time, active timers, and recent notes.",
+      parameters: { type: "object", properties: {} }
+    }
+  },
+  {
+    type: "function",
+    function: {
+      name: "calculate",
+      description: "Perform arithmetic calculation. Supports + - * / % ^ and parentheses.",
+      parameters: {
+        type: "object",
+        properties: {
+          expression: { type: "string", description: "The arithmetic expression to evaluate" }
+        },
+        required: ["expression"]
+      }
+    }
+  }
+];
+
+const SYSTEM_PROMPT = `You are AXIOM, a local desktop assistant running in the user's browser. You have access to these capabilities through function calls:
+- save_note: persist a note across reloads
+- find_notes: search saved notes by keyword
+- set_timer: start a named timer
+- get_briefing: show current time, timers, and recent notes
+- calculate: perform arithmetic
+
+When the user asks you to do something that matches one of these capabilities, call the appropriate function. After receiving the result, confirm what you did in natural language.
+
+If a request is missing required details (e.g., "set a timer" without specifying duration), ask a short clarifying question instead of guessing.
+
+Keep responses concise and helpful. You are running locally on the user's machine — no network calls beyond this conversation.`;
+
+async function fetchModels() {
+  try {
+    const resp = await fetch("/api/models");
+    if (!resp.ok) throw new Error("HTTP " + resp.status);
+    const data = await resp.json();
+    availableModels = (data.data || []).map(m => m.id);
+    return availableModels;
+  } catch (e) {
+    console.error("Failed to fetch models:", e);
+    return [];
+  }
+}
+
+function showModelPanel() {
+  modelList.innerHTML = "";
+  if (!availableModels.length) {
+    modelList.innerHTML = '<p style="color: var(--ink-dim); font-size: .8rem;">No models available. Check Strata connection.</p>';
+  } else {
+    availableModels.forEach(id => {
+      const btn = document.createElement("button");
+      btn.className = "model-item" + (id === selectedModel ? " selected" : "");
+      btn.textContent = id;
+      btn.addEventListener("click", () => selectModel(id));
+      modelList.appendChild(btn);
+    });
+  }
+  modelPanel.classList.remove("hidden");
+}
+
+function selectModel(id) {
+  selectedModel = id;
+  store.set("model", id);
+  modelBtn.textContent = "🤖 " + id.split("-")[0]; // short label
+  showModelPanel(); // refresh selection highlight
+  addMsg("system", "Model set to: " + id);
+}
+
+modelBtn.addEventListener("click", async () => {
+  if (!availableModels.length) {
+    await fetchModels();
+  }
+  showModelPanel();
+});
+
+modelClose.addEventListener("click", () => {
+  modelPanel.classList.add("hidden");
+});
+
+async function handleLLMRequest(userText) {
+  if (!selectedModel) {
+    addMsg("error", "No LLM model selected. Click the 🤖 button to choose one, or use explicit commands like 'help', 'timer 5 tea', etc.");
+    setState("error", "no-model");
+    setTimeout(() => { if (state === "error") setState("idle"); }, 4000);
+    return;
+  }
+
+  // Build conversation history with system prompt
+  const messages = [
+    { role: "system", content: SYSTEM_PROMPT },
+    ...conversationHistory.slice(-MAX_HISTORY),
+    { role: "user", content: userText }
+  ];
+
+  try {
+    setState("processing");
+    const resp = await fetch("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: selectedModel,
+        messages: messages,
+        tools: AXIOM_TOOLS,
+        tool_choice: "auto",
+        max_tokens: 2048
+      })
+    });
+
+    if (!resp.ok) {
+      const err = await resp.json().catch(() => ({ error: "HTTP " + resp.status }));
+      throw new Error(err.error || "Strata request failed");
+    }
+
+    const data = await resp.json();
+    const choice = data.choices && data.choices[0];
+    if (!choice) throw new Error("No response from model");
+
+    const msg = choice.message;
+    let finalText = "";
+
+    // Handle tool calls if present
+    if (msg.tool_calls && msg.tool_calls.length > 0) {
+      // Add assistant message with tool calls to history
+      conversationHistory.push({ role: "assistant", content: null, tool_calls: msg.tool_calls });
+
+      // Execute each tool call and collect results
+      const toolResults = [];
+      for (const tc of msg.tool_calls) {
+        const result = executeToolCall(tc.function.name, JSON.parse(tc.function.arguments));
+        toolResults.push({
+          tool_call_id: tc.id,
+          role: "tool",
+          name: tc.function.name,
+          content: JSON.stringify(result)
+        });
+      }
+
+      // Send tool results back to the model for a final response
+      const followUpMessages = [
+        ...messages,
+        { role: "assistant", content: null, tool_calls: msg.tool_calls },
+        ...toolResults
+      ];
+
+      const resp2 = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: selectedModel,
+          messages: followUpMessages,
+          max_tokens: 2048
+        })
+      });
+
+      if (!resp2.ok) throw new Error("Follow-up request failed");
+      const data2 = await resp2.json();
+      finalText = data2.choices?.[0]?.message?.content || "Done.";
+    } else {
+      // Plain text response
+      finalText = msg.content || "I'm not sure how to respond to that.";
+    }
+
+    // Update conversation history
+    conversationHistory.push({ role: "user", content: userText });
+    conversationHistory.push({ role: "assistant", content: finalText });
+    if (conversationHistory.length > MAX_HISTORY * 2) {
+      conversationHistory = conversationHistory.slice(-MAX_HISTORY * 2);
+    }
+
+    logActivity(userText, "ok");
+    addMsg("axiom", finalText);
+    speak(finalText.replace(/[─·✓✗]/g, ""));
+    setState("idle");
+
+  } catch (e) {
+    console.error("LLM request failed:", e);
+    logActivity(userText, "error");
+    addMsg("error", "Could not reach the LLM backend: " + e.message + ". Explicit commands still work — try 'help'.");
+    setState("error", "llm");
+    setTimeout(() => { if (state === "error") setState("idle"); }, 6000);
+  }
+}
+
+function executeToolCall(name, args) {
+  switch (name) {
+    case "save_note":
+      return cmdNote(args.text || "");
+    case "find_notes":
+      return cmdFind(args.query || "");
+    case "set_timer": {
+      const secs = parseInt(args.duration_seconds, 10);
+      if (!secs || secs <= 0) return { ok: false, text: "Invalid duration" };
+      // Convert seconds to the format cmdTimer expects (e.g., "30s")
+      const durStr = secs + "s";
+      const nameArg = args.name ? durStr + " " + args.name : durStr;
+      return cmdTimer(nameArg);
+    }
+    case "get_briefing":
+      return cmdBriefing();
+    case "calculate":
+      return cmdCalc(args.expression || "");
+    default:
+      return { ok: false, text: "Unknown tool: " + name };
+  }
 }
 
 /* ============================ timer ticking ============================ */
@@ -559,8 +827,22 @@ if (!ttsAvailable) {
   addMsg("system", "This browser has no speech synthesis. AXIOM will reply in the log only — all features still work.");
 }
 
+// Initialize model selection on boot
+(async () => {
+  const models = await fetchModels();
+  if (models.length > 0) {
+    if (!selectedModel || !models.includes(selectedModel)) {
+      selectedModel = models[0]; // default to first available
+      store.set("model", selectedModel);
+    }
+    modelBtn.textContent = "🤖 " + selectedModel.split("-")[0];
+  } else {
+    modelBtn.textContent = "🤖 no-model";
+  }
+})();
+
 addMsg("axiom",
-`AXIOM online. I run locally in your browser — nothing leaves this machine.
+`AXIOM online. I run locally in your browser — nothing leaves this machine except optional LLM requests to Strata.
 
 Start here: type help for the full command list, or tap one of the buttons below.
 Quick starts:  help   ·   timer 5 tea   ·   note buy milk   ·   briefing`);
