@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AXIOM — desktop assistant</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="frame">
+
+  <header class="hud-head">
+    <div class="brand">
+      <div class="core" aria-hidden="true"><span></span></div>
+      <div class="brand-text">
+        <h1>AXIOM</h1>
+        <p>local desktop assistant</p>
+      </div>
+    </div>
+
+    <div class="head-right">
+      <div id="status-pill" class="status state-idle" role="status" aria-live="polite">
+        <span class="dot"></span><span id="status-text">IDLE</span>
+      </div>
+      <div class="voice-controls">
+        <button id="btn-mute" class="icon-btn" type="button" title="Mute / unmute speech" aria-pressed="false">🔊 voice on</button>
+        <button id="btn-stop" class="icon-btn hidden" type="button" title="Stop speaking">⏹ stop</button>
+      </div>
+    </div>
+  </header>
+
+  <section id="timer-strip" class="timer-strip hidden" aria-label="Active timers"></section>
+
+  <main id="log" class="log" aria-live="polite" aria-label="Conversation log"></main>
+
+  <footer class="dock">
+    <div id="voice-hint" class="voice-hint hidden"></div>
+    <div class="chips" id="chips">
+      <button class="chip" data-cmd="help" type="button">help</button>
+      <button class="chip" data-cmd="briefing" type="button">briefing</button>
+      <button class="chip" data-cmd="note remember to stretch" type="button">note …</button>
+      <button class="chip" data-cmd="timers" type="button">timers</button>
+      <button class="chip" data-cmd="calc 17*(3+4)" type="button">calc</button>
+    </div>
+    <div class="input-row">
+      <button id="btn-mic" class="mic-btn" type="button" title="Hold or click to speak" aria-label="Push to talk">
+        <span class="mic-ring"></span>🎙
+      </button>
+      <input id="cmd" type="text" autocomplete="off" spellcheck="false"
+             placeholder='Type a command, e.g.  help   ·   timer 5 tea   ·   note buy milk'
+             aria-label="Command input">
+      <button id="btn-run" class="run-btn" type="button">RUN ▸</button>
+    </div>
+    <p class="foot-note">Everything stays in this browser. No network calls from this app. Press <kbd>Enter</kbd> to run · <kbd>Esc</kbd> stops speech.</p>
+  </footer>
+
+</div>
+<script src="app.js"></script>
+</body>
+</html>
