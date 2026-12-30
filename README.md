@@ -50,6 +50,35 @@ The API key stays server-side and is never sent to the browser or logged.
 
 When Strata is connected and a model is selected, the 🤖 button shows the model name (e.g., "🤖 qwen4"). If no models are available or the connection fails, it shows "🤖 no-model" and explicit commands still work fully.
 
+## Voice control (wake-word activation)
+
+AXIOM supports hands-free voice control using wake-word detection. Click the 🎙 button in the header to enable or disable voice control. Your preference is saved across sessions.
+
+### How it works
+
+- **Wake phrases:** Say "Axiom" or "Hey Axiom" to activate voice control.
+- **Single utterance:** You can say the wake phrase and command together: "Axiom, briefing" or "Hey Axiom, set a 5 minute timer for tea."
+- **Two-part activation:** Say "Axiom", pause briefly (up to 1.5 seconds), then speak your command: "briefing" or "what's the weather?"
+- **Auto-submit:** Once your command is recognized, it's automatically submitted through the same path as typed input — no need to press Enter or RUN.
+- **Spoken replies:** While AXIOM is speaking a reply, voice recognition pauses so it doesn't trigger itself. After the reply finishes, recognition rearms automatically.
+
+### Browser limitations and privacy
+
+**Important:** This implementation uses the browser's built-in `SpeechRecognition` API (Web Speech API). Here are the limitations:
+
+1. **Browser support:** Only works in browsers that support the Web Speech API (Chrome, Edge, Safari). Firefox does not support it.
+2. **Microphone permission required:** The browser will prompt for microphone access when you first enable voice control. You must grant permission for it to work.
+3. **Remote processing:** Depending on your browser and OS configuration, speech recognition may process audio remotely (e.g., Chrome sends audio to Google's servers) even before hearing the wake phrase. This is outside AXIOM's control — it's how the Web Speech API works. Only the captured command text is sent to Strata; raw audio never leaves the browser.
+4. **No on-device wake-word detection:** True on-device wake-word detection (like Porcupine or Snowboy) would require additional libraries or native code. This implementation uses continuous browser speech recognition with text-based wake-word matching, which means the browser is always listening once voice control is enabled.
+5. **Opt-in by design:** Voice control is off by default. You must explicitly click the 🎙 button to enable it. Your preference persists across sessions, but the browser requires a user gesture (click) to start microphone access after page reload.
+
+### Troubleshooting
+
+- **"Microphone permission was denied":** Check your browser's site permissions for localhost:8123 and allow microphone access.
+- **Voice control not starting:** Some browsers require a fresh user interaction each time the page loads. Click the 🎙 button again if it shows "needs-click" styling.
+- **Wake word not detected:** Speak clearly and ensure your microphone is working. The wake phrases are case-insensitive: "axiom", "Axiom", "hey axiom", "Hey Axiom" all work.
+- **Typed commands still work:** Even if voice control fails or is disabled, you can always type commands normally. All features remain accessible via keyboard.
+
 ## Commands
 
 | Command | What it does |

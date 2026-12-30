@@ -24,6 +24,7 @@
       </div>
       <div class="voice-controls">
         <button id="btn-model" class="icon-btn" type="button" title="Select LLM model">🤖 model</button>
+        <button id="btn-voice" class="icon-btn" type="button" title="Enable / disable voice control" aria-pressed="false">🎙 voice off</button>
         <button id="btn-mute" class="icon-btn" type="button" title="Mute / unmute speech" aria-pressed="false">🔊 voice on</button>
         <button id="btn-stop" class="icon-btn hidden" type="button" title="Stop speaking">⏹ stop</button>
       </div>
@@ -49,9 +50,6 @@
       <button class="chip" data-cmd="calc 17*(3+4)" type="button">calc</button>
     </div>
     <div class="input-row">
-      <button id="btn-mic" class="mic-btn" type="button" title="Hold or click to speak" aria-label="Push to talk">
-        <span class="mic-ring"></span>🎙
-      </button>
       <input id="cmd" type="text" autocomplete="off" spellcheck="false"
              placeholder='Type a command, e.g.  help   ·   timer 5 tea   ·   note buy milk'
              aria-label="Command input">

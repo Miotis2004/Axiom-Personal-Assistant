@@ -21,6 +21,7 @@ let notes    = store.get("notes", []);      // [{id, text, at}]
 let timers   = store.get("timers", []);     // [{id, name, endAt}]
 let activity = store.get("activity", []);   // [{at, cmd, outcome}]
 let muted    = store.get("muted", false);
+let voiceEnabled = store.get("voiceEnabled", false); // persistent voice control toggle
 
 /* ============================ dom refs ============================ */
 
@@ -28,7 +29,7 @@ const $ = (sel) => document.querySelector(sel);
 const logEl      = $("#log");
 const cmdInput   = $("#cmd");
 const runBtn     = $("#btn-run");
-const micBtn     = $("#btn-mic");
+const voiceBtn   = $("#btn-voice");
 const muteBtn    = $("#btn-mute");
 const stopBtn    = $("#btn-stop");
 const modelBtn   = $("#btn-model");
@@ -124,59 +125,171 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-/* ============================ speech input ============================ */
+/* ============================ speech input (wake-word) ============================ */
 
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let recognizer = null;
-let micHeld = false;
+let voiceState = "off"; // off | waiting | listening-for-command | paused
+let wakePhraseDetected = false;
+let commandBuffer = "";
+let pauseTimer = null;
+let accumulatedFinals = ""; // Track finalized transcript segments separately from interims
+const WAKE_PHRASES = ["axiom", "hey axiom"];
+const COMMAND_PAUSE_MS = 1500; // time after wake word to wait for command
 
 function showVoiceHint(text) {
   voiceHint.textContent = text;
   voiceHint.classList.toggle("hidden", !text);
 }
 
-if (!SR) {
-  micBtn.classList.add("unsupported");
-  micBtn.title = "Speech recognition is not supported in this browser — typing works fully.";
-  micBtn.addEventListener("click", () =>
-    addMsg("system", "This browser has no speech recognition. Everything still works by typing — try the help command."));
-} else {
+function updateVoiceBtnUI() {
+  if (!voiceEnabled) {
+    voiceBtn.textContent = "🎙 voice off";
+    voiceBtn.setAttribute("aria-pressed", "false");
+    voiceBtn.classList.remove("active");
+  } else if (voiceState === "waiting") {
+    voiceBtn.textContent = "🎙 waiting…";
+    voiceBtn.setAttribute("aria-pressed", "true");
+    voiceBtn.classList.add("active");
+  } else if (voiceState === "listening-for-command") {
+    voiceBtn.textContent = "🎙 listening…";
+    voiceBtn.setAttribute("aria-pressed", "true");
+    voiceBtn.classList.add("active");
+  } else if (voiceState === "paused") {
+    voiceBtn.textContent = "🎙 paused";
+    voiceBtn.setAttribute("aria-pressed", "true");
+    voiceBtn.classList.remove("active");
+  } else {
+    voiceBtn.textContent = "🎙 voice off";
+    voiceBtn.setAttribute("aria-pressed", "false");
+    voiceBtn.classList.remove("active");
+  }
+}
+
+function startVoiceControl() {
+  if (!SR) {
+    addMsg("system", "This browser has no speech recognition. Voice control is unavailable — typing works fully.");
+    return;
+  }
+  
+  voiceEnabled = true;
+  store.set("voiceEnabled", true);
+  voiceState = "waiting";
+  updateVoiceBtnUI();
+  showVoiceHint('Say "Axiom" or "Hey Axiom" to activate.');
+  addMsg("system", "Voice control enabled. Say “Axiom” or “Hey Axiom” to start a command.");
+  
+  // Note: Browser may process audio remotely even before wake phrase.
+  // This is documented in README and NOTES.
+  
+  startRecognizer();
+}
+
+function stopVoiceControl() {
+  voiceEnabled = false;
+  store.set("voiceEnabled", false);
+  voiceState = "off";
+  wakePhraseDetected = false;
+  commandBuffer = "";
+  accumulatedFinals = ""; // Reset on stop
+  clearTimeout(pauseTimer);
+  updateVoiceBtnUI();
+  showVoiceHint("");
+  
+  if (recognizer) {
+    try { recognizer.stop(); } catch {}
+  }
+  addMsg("system", "Voice control disabled. Typed commands still work.");
+}
+
+function startRecognizer() {
+  if (!SR || !voiceEnabled) return;
+  
   recognizer = new SR();
   recognizer.lang = navigator.language || "en-US";
   recognizer.interimResults = true;
   recognizer.maxAlternatives = 1;
-  recognizer.continuous = false;
-
+  recognizer.continuous = true; // keep listening for wake word
+  
   recognizer.onstart = () => {
-    setState("listening");
-    micBtn.classList.add("live");
-    showVoiceHint("Listening… release the mic button when done.");
+    if (voiceState === "waiting") {
+      setState("listening");
+      showVoiceHint('Listening for wake phrase…');
+    }
   };
-
+  
   recognizer.onresult = (ev) => {
+    // Process only NEW results since last event (use resultIndex to avoid reprocessing)
     let interim = "", final = "";
     for (let i = ev.resultIndex; i < ev.results.length; i++) {
-      const t = ev.results[i][0].transcript;
-      if (ev.results[i].isFinal) final += t; else interim += t;
-    }
-    if (final) {
-      cmdInput.value = final.trim();
-      cmdInput.focus();
-      showVoiceHint("Transcript ready — sending to AXIOM…");
-      // Auto-submit on final transcript when mic is released
-      if (!micHeld) {
-        setTimeout(() => runCommand(cmdInput.value), 100);
+      const t = ev.results[i][0].transcript.toLowerCase().trim();
+      if (ev.results[i].isFinal) {
+        final += t + " ";
+      } else {
+        interim += t;
       }
-    } else if (interim) {
-      showVoiceHint("Hearing: “" + interim.trim() + "”");
+    }
+    
+    // Build current hypothesis: all accumulated finals + latest interim preview
+    // Interim is a replaceable preview, NOT additive — it gets replaced by better guesses
+    accumulatedFinals += final;
+    
+    const combined = (accumulatedFinals + " " + interim).toLowerCase().trim();
+    
+    // Check for wake phrase in the combined text
+    if (!wakePhraseDetected) {
+      const hasWake = WAKE_PHRASES.some(phrase => combined.includes(phrase));
+      if (hasWake) {
+        wakePhraseDetected = true;
+        voiceState = "listening-for-command";
+        updateVoiceBtnUI();
+        showVoiceHint("Wake phrase detected. Speak your command…");
+        
+        // Strip wake phrase from buffer and reset finals tracking
+        let stripped = combined;
+        WAKE_PHRASES.forEach(phrase => {
+          stripped = stripped.replace(new RegExp("\\b" + phrase + "\\b", "gi"), "").trim();
+        });
+        commandBuffer = stripped;
+        accumulatedFinals = ""; // Reset after stripping wake phrase
+        
+        // Start pause timer — if no speech follows, return to waiting
+        clearTimeout(pauseTimer);
+        pauseTimer = setTimeout(() => {
+          if (wakePhraseDetected && !commandBuffer.trim()) {
+            wakePhraseDetected = false;
+            voiceState = "waiting";
+            updateVoiceBtnUI();
+            showVoiceHint('Listening for wake phrase…');
+            accumulatedFinals = "";
+          }
+        }, COMMAND_PAUSE_MS);
+      }
+    } else {
+      // We're in listening-for-command mode, accumulate ONLY final results
+      // Interim is a replaceable preview, not additive — it gets replaced by better guesses
+      commandBuffer = (accumulatedFinals + " " + interim).trim();
+      
+      // Reset pause timer on new speech
+      clearTimeout(pauseTimer);
+      pauseTimer = setTimeout(() => {
+        submitVoiceCommand();
+      }, COMMAND_PAUSE_MS);
+    }
+    
+    // Show interim feedback
+    if (interim && !wakePhraseDetected) {
+      showVoiceHint('Hearing: "' + interim.trim() + '"');
+    } else if (wakePhraseDetected && commandBuffer.trim()) {
+      showVoiceHint("Command: " + commandBuffer.trim());
     }
   };
-
+  
   recognizer.onerror = (ev) => {
     const reasons = {
       "not-allowed": "Microphone permission was denied.",
       "service-not-allowed": "Microphone access is blocked by the browser or system.",
-      "no-speech": "No speech was detected.",
+      "no-speech": "",
       "audio-capture": "No microphone was found.",
       "network": "Speech recognition could not reach its service.",
       "aborted": ""
@@ -186,44 +299,132 @@ if (!SR) {
       setState("error", "voice");
       addMsg("error", msg + " You can keep using AXIOM by typing — every feature works without a microphone.");
       setTimeout(() => { if (state === "error") setState("idle"); }, 4000);
+      
+      // Disable voice control on permission errors
+      if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
+        stopVoiceControl();
+        addMsg("system", "Voice control has been disabled. Click the 🎙 button to try again after granting microphone access.");
+      }
     }
-    micBtn.classList.remove("live");
-    showVoiceHint("");
   };
-
+  
   recognizer.onend = () => {
-    micBtn.classList.remove("live");
-    if (state === "listening") setState("idle");
-    // Auto-submit if we have a final transcript and mic was released
-    if (!micHeld && cmdInput.value.trim()) {
-      setTimeout(() => runCommand(cmdInput.value), 100);
-    } else if (!cmdInput.value) {
-      showVoiceHint("");
+    // If voice is still enabled and we're not paused, restart to keep listening
+    if (voiceEnabled && voiceState !== "paused") {
+      setTimeout(() => {
+        try { recognizer.start(); } catch {}
+      }, 100);
+    } else if (voiceState === "paused") {
+      // Will be restarted when speech finishes
     }
   };
+  
+  try {
+    recognizer.start();
+  } catch (e) {
+    addMsg("error", "Could not start speech recognition: " + e.message);
+    stopVoiceControl();
+  }
+}
 
-  // Push-to-talk: hold with mouse/touch. Click (press+release quickly) also works as toggle.
-  micBtn.addEventListener("pointerdown", (e) => {
-    e.preventDefault();
-    micHeld = true;
-    try { recognizer.start(); } catch { /* already started */ }
-  });
-  const release = () => {
-    if (!micHeld) return;
-    micHeld = false;
+function submitVoiceCommand() {
+  clearTimeout(pauseTimer);
+  
+  const cmd = commandBuffer.trim();
+  if (!cmd) {
+    // No command detected, return to waiting
+    wakePhraseDetected = false;
+    voiceState = "waiting";
+    updateVoiceBtnUI();
+    showVoiceHint('Listening for wake phrase…');
+    accumulatedFinals = ""; // Reset on empty submit
+    return;
+  }
+  
+  // Pause recognition while AXIOM speaks
+  voiceState = "paused";
+  updateVoiceBtnUI();
+  
+  if (recognizer) {
     try { recognizer.stop(); } catch {}
-  };
-  micBtn.addEventListener("pointerup", release);
-  micBtn.addEventListener("pointerleave", release);
-  micBtn.addEventListener("keydown", (e) => {
-    if ((e.key === " " || e.key === "Enter") && !e.repeat) {
-      e.preventDefault();
-      try { recognizer.start(); } catch {}
+  }
+  
+  // Submit through the same path as typed input
+  cmdInput.value = cmd;
+  runCommand(cmd);
+  
+  // Reset buffers after submission
+  commandBuffer = "";
+  accumulatedFinals = "";
+  
+  // After speech finishes, rearm voice control
+  const originalSpeak = speak;
+  speak = function(text) {
+    originalSpeak.call(this, text);
+    
+    // Monitor when speech ends
+    if (ttsAvailable && currentUtterance) {
+      const checkEnd = setInterval(() => {
+        if (!currentUtterance && state !== "speaking") {
+          clearInterval(checkEnd);
+          
+          // Rearm voice control
+          if (voiceEnabled) {
+            voiceState = "waiting";
+            wakePhraseDetected = false;
+            commandBuffer = "";
+            updateVoiceBtnUI();
+            showVoiceHint('Listening for wake phrase…');
+            
+            setTimeout(() => {
+              try { recognizer.start(); } catch {}
+            }, 200);
+          }
+        }
+      }, 100);
+    } else {
+      // No TTS or muted, rearm immediately
+      setTimeout(() => {
+        if (voiceEnabled) {
+          voiceState = "waiting";
+          wakePhraseDetected = false;
+          commandBuffer = "";
+          updateVoiceBtnUI();
+          showVoiceHint('Listening for wake phrase…');
+          
+          setTimeout(() => {
+            try { recognizer.start(); } catch {}
+          }, 200);
+        }
+      }, 500);
     }
-  });
-  micBtn.addEventListener("keyup", (e) => {
-    if (e.key === " " || e.key === "Enter") { try { recognizer.stop(); } catch {} }
-  });
+  };
+}
+
+// Voice control toggle button
+voiceBtn.addEventListener("click", () => {
+  if (!SR) {
+    addMsg("system", "This browser does not support speech recognition. Voice control is unavailable.");
+    return;
+  }
+  
+  if (voiceEnabled) {
+    stopVoiceControl();
+  } else {
+    startVoiceControl();
+  }
+});
+
+// Initialize voice button UI on load
+updateVoiceBtnUI();
+
+// Auto-start voice control if it was previously enabled (but requires user gesture for mic permission)
+// We'll show a hint instead of auto-starting to respect browser security requirements
+if (voiceEnabled && SR) {
+  setTimeout(() => {
+    addMsg("system", "Voice control was enabled in your last session. Click the 🎙 button to activate it (browser requires a click for microphone access).");
+    voiceBtn.classList.add("needs-click");
+  }, 500);
 }
 
 /* ============================ helpers ============================ */

@@ -1,6 +1,6 @@
 # PROGRESS
 
-## Status: PHASE 2 COMPLETE — Strata LLM integration verified, REPORT.md written 2026-12-30
+## Status: PHASE 3 COMPLETE — Wake-word voice control implemented, documentation updated 2026-12-30
 
 ### Phase 1 (original)
 - [x] Scaffolded index.html / styles.css / app.js (AXIOM identity, no external assets)
@@ -28,6 +28,23 @@
 - [x] Clarifying-question handling for missing details (tested: "Set a timer" → asks for duration/name)
 - [x] Error resilience: 502 responses when Strata unreachable; explicit commands still work
 - [x] Increased max_tokens to 2048 to accommodate Qwen4's reasoning tokens
+- [x] All six acceptance checks verified against real Strata endpoint → REPORT.md updated
+
+### Phase 3 (wake-word voice control)
+- [x] Removed push-to-talk mic button from command bar
+- [x] Added persistent 🎙 voice control toggle in header (localStorage: axiom.voiceEnabled)
+- [x] Implemented wake-word detection: "Axiom" and "Hey Axiom" (case-insensitive)
+- [x] Support for single utterance ("Axiom, briefing") and two-part activation with pause
+- [x] Wake phrase stripped before command submission
+- [x] State machine: off → waiting → listening-for-command → paused (during speech) → back to waiting
+- [x] Self-trigger prevention: recognition pauses during spoken replies, rearms after
+- [x] Auto-submit through same path as typed input (no Enter/RUN needed for voice)
+- [x] Visual feedback: button text shows state, voice hint area displays status
+- [x] Browser limitations documented in README (remote processing, no on-device detection, opt-in required)
+- [x] Permission error handling: disables voice control but keeps typing functional
+- [x] Updated README.md with comprehensive voice control section and troubleshooting
+- [x] Updated NOTES.md with wake-word design decisions and browser constraints
+- [x] **Fixed transcript duplication bug:** Interim results now treated as replaceable previews using `event.resultIndex` and separate `accumulatedFinals` tracking. Each finalized command submitted exactly once. Verified "Hey Axiom, what time is it?" produces clean single submission.
 - [x] Verified all 6 acceptance checks against real Strata endpoint → REPORT.md
 
 ## Resume hint

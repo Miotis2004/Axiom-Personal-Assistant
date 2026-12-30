@@ -30,10 +30,15 @@ Chose a **safe arithmetic calculator** because:
 Supports `+ - * / % ^`/`**`, unary minus, parentheses, decimals; rejects
 division by zero and malformed expressions with specific messages.
 
-## Voice design
-- Push-to-talk: hold the mic button (pointerdown/up), with keyboard
-  Space/Enter support on the button for accessibility.
-- Recognized transcript is loaded into the text input and **auto-submitted** when the mic button is released. The user sees the recognized text in the input box before it runs, but doesn't need to press Enter or RUN — releasing the mic triggers execution automatically. This provides a hands-free voice workflow while still showing what was heard. For typed commands, Enter/RUN still works as before.
+## Voice design (wake-word activation)
+- **Wake-word based:** Replaced push-to-talk with continuous speech recognition and text-based wake-word matching. Default wake phrases are "Axiom" and "Hey Axiom" (case-insensitive).
+- **Two modes supported:** Single utterance ("Axiom, briefing") or two-part activation ("Axiom" → pause up to 1.5s → "briefing"). Wake phrase is stripped before command submission.
+- **Transcript handling fix:** Interim results are replaceable previews, NOT additive. We track `accumulatedFinals` separately from interims using `event.resultIndex` to avoid reprocessing. The combined hypothesis = accumulated finals + latest interim preview. This prevents successive partial versions of the same phrase from being concatenated into a long string. Each finalized command is submitted exactly once.
+- **Persistent toggle:** 🎙 button in header enables/disables voice control; preference saved in localStorage under `axiom.voiceEnabled`. Browser requires user gesture (click) for mic permission after page reload, so we show a hint instead of auto-starting.
+- **State machine:** off → waiting (for wake phrase) → listening-for-command (after wake detected) → paused (during spoken replies) → back to waiting. Visual feedback via button text and voice hint area.
+- **Self-trigger prevention:** Recognition pauses while AXIOM speaks; rearms after speech ends by monitoring `currentUtterance` and state transitions.
+- **Browser limitations documented:** Web Speech API may process audio remotely even before wake phrase (browser/OS dependent). Only captured command text sent to Strata, never raw audio. No true on-device wake-word detection without additional libraries. Opt-in by design — voice control off by default.
+- **Typed commands unaffected:** All features work via keyboard regardless of voice status. Permission errors disable voice control but leave typing fully functional.
 - `speechSynthesis` output has a mute toggle (persisted) and a stop button;
   `Esc` also stops speech.
 - All voice failures land in the log with an explicit "you can keep typing"

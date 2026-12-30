@@ -106,6 +106,12 @@ body {
 }
 .icon-btn:hover { border-color: var(--amber-dim); }
 .icon-btn.muted { color: var(--red); border-color: var(--red); }
+.icon-btn.active { border-color: var(--teal); color: var(--teal); background: rgba(95,211,196,.08); }
+.icon-btn.needs-click { animation: pulse-border 1.5s ease-in-out infinite; }
+@keyframes pulse-border {
+  0%, 100% { border-color: var(--line); }
+  50% { border-color: var(--amber); box-shadow: 0 0 8px rgba(255,180,84,.3); }
+}
 .hidden { display: none !important; }
 
 /* ---------- timer strip ---------- */
@@ -196,22 +202,9 @@ body {
 }
 .run-btn:hover { filter: brightness(1.1); }
 
-.mic-btn {
-  position: relative;
-  font-size: 1.15rem;
-  background: var(--bg); color: var(--ink);
-  border: 1px solid var(--line); border-radius: 8px;
-  width: 52px; cursor: pointer;
-}
-.mic-btn:hover { border-color: var(--teal); }
-.mic-btn.live { border-color: var(--teal); box-shadow: 0 0 10px rgba(95,211,196,.4); }
-.mic-ring {
-  position: absolute; inset: -4px; border-radius: 10px;
-  border: 2px solid var(--teal); opacity: 0; pointer-events: none;
-}
-.mic-btn.live .mic-ring { animation: ring 1.2s ease-out infinite; }
-@keyframes ring { 0% { opacity:.8; transform: scale(.9);} 100% { opacity:0; transform: scale(1.15);} }
-.mic-btn.unsupported { opacity: .4; cursor: not-allowed; }
+/* mic-btn styles removed — push-to-talk replaced by wake-word voice control */
+
+.foot-note { margin: 0; font-size: .7rem; color: var(--ink-dim); text-align: center; }
 
 /* ---------- model selection panel ---------- */
 
