@@ -47,6 +47,50 @@
 - [x] **Fixed transcript duplication bug:** Interim results now treated as replaceable previews using `event.resultIndex` and separate `accumulatedFinals` tracking. Each finalized command submitted exactly once. Verified "Hey Axiom, what time is it?" produces clean single submission.
 - [x] Verified all 6 acceptance checks against real Strata endpoint → REPORT.md
 
+### Phase 4 (sci-fi voice console redesign)
+- [x] Redesigned interface as central status ring with state-driven visuals (off/waiting/listening/processing/speaking)
+- [x] Added captions below ring showing current utterance and latest reply
+- [x] Moved conversation transcript to slide-out side drawer (starts closed, preserves context when hidden)
+- [x] Added "show transcript" / "hide transcript" UI commands (work offline via regex dispatcher)
+- [x] Transcript button in header + close control + Esc key support
+- [x] Responsive layout: full-width panel on narrow screens (<900px), side drawer on wide screens
+- [x] Preserved all existing functionality: Strata integration, wake-word recognition, speech output, Ctrl+C server fix
+- [x] Updated README.md with voice console interface documentation and keyboard shortcuts
+- [x] Verified keyboard navigation works throughout new layout
+
+### Phase 5 (caption layout polish)
+- [x] Fixed status ring overlap with captions by changing justify-content from center to flex-start
+- [x] Added gap between ring container and captions section for proper spacing
+- [x] Made caption area wider (700px max-width) and left-aligned multi-line text
+- [x] Implemented preview mode for long replies (>4 lines or >280 chars): max-height with gradient fade-out
+- [x] Added "Read full reply →" button that opens transcript drawer and scrolls to the message
+- [x] Short replies display in full without truncation
+- [x] Responsive: captions go full-width on narrow screens (<900px)
+- [x] Ring, preview, and input remain visible without overlapping at all viewport widths
+
+### Phase 6 (visual reference match - teal ring + waveform)
+- [x] Updated status ring to teal color scheme matching visual reference
+- [x] Added SVG audio waveform visualization inside ring (decorative, animated during listening/speaking)
+- [x] Moved state label below ring (was positioned around it) for cleaner layout
+- [x] Enlarged ring container (360px) and ring (280px) for better visual presence
+- [x] Added caption labels (YOU / AXIOM) with proper styling in reply preview
+- [x] Improved spacing: 50px top padding, 40px gap between ring and captions
+- [x] Responsive adjustments for narrow screens maintain proportions
+
+### Phase 7 (voice settings - TTS voice selection)
+- [x] Added Voice Settings button to header controls (⚙️ voice settings)
+- [x] Created voice settings panel with list of available TTS voices from speechSynthesis.getVoices()
+- [x] Each voice shows: name, language, local/remote badge
+- [x] Preview button reads sample text: "AXIOM online. Your briefing is ready. You have one active timer and two saved notes."
+- [x] Select button saves chosen voice to localStorage (axiom.selectedVoiceURI)
+- [x] Selected voice used for all spoken replies and timer announcements
+- [x] Voices refresh dynamically on voiceschanged event when panel is open
+- [x] Refresh voices button to manually reload voice list
+- [x] Recognition paused during voice previews (same as normal replies) to prevent self-triggering
+- [x] Voice settings accessible via "voice settings" command (works offline)
+- [x] Selection persists across page reloads
+- [x] Responsive panel design: fixed position, scrollable voice list
+
 ## Resume hint
 - Files: index.html, styles.css, app.js, serve.ps1. Data keys: axiom.notes,
   axiom.timers, axiom.activity, axiom.muted, axiom.model. Test server: `pwsh -File serve.ps1`

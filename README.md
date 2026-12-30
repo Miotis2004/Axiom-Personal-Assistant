@@ -6,6 +6,8 @@ paid services, no external assets. All data lives in your browser's localStorage
 
 **Phase 2 addition:** Optional conversational AI via Strata LLM backend. When available, natural-language requests are handled by Qwen4; explicit commands (`help`, `timer 5 tea`, etc.) always work through the local command handlers.
 
+**Phase 3 redesign:** Sci-fi voice console interface with central status ring, wake-word activation ("Axiom" / "Hey Axiom"), and slide-out transcript drawer. The voice console is now the default screen; conversation history lives in a collapsible side panel that preserves context when hidden.
+
 ## Run it
 
 From this folder:
@@ -94,15 +96,31 @@ AXIOM supports hands-free voice control using wake-word detection. Click the �
 | `activity` | Recent commands and outcomes |
 | `calc 17*(3+4)` | Arithmetic (`+ - * / % ^`, parentheses, decimals) |
 | `clear` | Clear the conversation log only |
+| `show transcript` | Open the conversation transcript drawer |
+| `hide transcript` | Close the conversation transcript drawer |
+
+## Voice console interface
+
+The main screen is a sci-fi voice console with:
+
+- **Central status ring:** Visual indicator showing current state (VOICE OFF, AWAITING WAKE PHRASE, LISTENING FOR COMMAND, PROCESSING, SPEAKING). Ring color and animation change based on real app state.
+- **Captions:** Current utterance and latest reply displayed below the ring for quick reference.
+- **Transcript drawer:** Slide-out panel on the right containing full conversation history. Starts closed; opens via 📜 button or "show transcript" command. Preserves all messages even when hidden — opening/closing doesn't lose context.
+- **Voice control toggle:** Clearly labeled Enable Listening / Disable Listening button in header. Persistent preference saved across sessions.
+- **Compact input:** Typed command input with RUN button remains at bottom for keyboard users.
+
+### Keyboard shortcuts
+
+- `Enter` — run typed command
+- `Esc` — stop speech or close transcript drawer (when focused)
+- Tab navigation works throughout the interface
 
 ## Voice
 
 - **Speech output** uses the browser's built-in `speechSynthesis`. Mute with the
   "voice on/off" button; stop in-progress speech with the stop button or `Esc`.
-- **Speech input** is push-to-talk (hold the 🎙 button) where
-  `SpeechRecognition`/`webkitSpeechRecognition` exists (Chrome, Edge). The
-  recognized text is placed in the input box for review/edit — it is never run
-  automatically.
+- **Voice settings:** Click the ⚙️ voice settings button (or type "voice settings") to audition and select from available text-to-speech voices. Each voice shows its name, language, and whether it's local or remote. Preview any voice with the ▶ Preview button before selecting. Your choice is saved and used for all spoken replies and timer announcements.
+- **Wake-word activation:** Say "Axiom" or "Hey Axiom" to activate voice control (requires clicking Enable Listening first). Support for single utterance ("Axiom, briefing") or two-part activation with pause. See Voice Control section above for details.
 - **Fallback:** if the mic is denied, recognition fails, or the browser lacks
   support, everything remains fully usable by typing; AXIOM says so in the log.
 
@@ -114,6 +132,8 @@ recognition service (Google/Microsoft) unless an offline engine is configured.
 Firefox does not implement it at all. Treat anything you say into the mic as
 potentially leaving your machine. Speech *synthesis* is generally local to the
 OS/browser voices. Notes, timers, and activity never leave localStorage.
+
+**Important for wake-word mode:** Continuous speech recognition means the browser may process audio remotely even before hearing the wake phrase. This is outside AXIOM's control — it's how the Web Speech API works. Only captured command text is sent to Strata; raw audio never leaves the browser. Voice control is opt-in by design (off by default).
 
 ## Scope
 

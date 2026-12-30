@@ -1,19 +1,14 @@
 # NOTES — decisions and rationale
 
-## Visual identity
+## Visual identity (Phase 4 redesign)
 - Name: **AXIOM** (original; avoids trademark issues with "JARVIS").
-- Look: graphite console with a signal-amber primary accent and phosphor-teal
-  secondary, monospace HUD typography (Segoe UI + Cascadia Mono system fonts
-  only — no external font/asset downloads), a pulsing "reactor core" brand
-  mark, and a faint scanline texture on the conversation log. Everything is
-  drawn with CSS; there are zero external assets.
-- Status is communicated by a colored state pill (IDLE / LISTENING /
-  PROCESSING / SPEAKING / ERROR) in the header.
+- Look: Sci-fi voice console with central status ring, graphite base (#0a0e12), signal-amber primary accent (#ffb454), phosphor-teal secondary (#5fd3c4). Monospace HUD typography using system fonts only (Cascadia Mono / Segoe UI) — zero external assets.
+- **Status ring:** Central circular indicator driven by real app state. Colors and animations change per state: off (gray, static), waiting (amber glow), listening (teal pulse animation), processing (amber spin), speaking (green pulse). Respects `prefers-reduced-motion` by disabling animations.
+- **Captions:** Current utterance and latest reply displayed below ring for quick reference without opening transcript.
+- **Transcript drawer:** Slide-out panel on right side (420px wide on desktop, full-width on mobile <900px). Starts closed; preserves all messages when hidden — opening/closing doesn't lose conversation context. Accessible via 📜 button, "show/hide transcript" commands, or Esc key when focused.
 
 ## First-use affordance
-- A welcome message plus one-tap chips (`help`, `briefing`, `note …`,
-  `timers`, `calc`) sit directly above the input, and the input is focused on
-  load, so the first useful action is obvious.
+- Welcome message appears in transcript drawer (hidden by default but accessible via button or command). One-tap chips (`help`, `briefing`, `note …`, `timers`, `calc`) sit above input row. Input is focused on load so first useful action is obvious.
 
 ## Command phrasing
 - Keyword-style commands (`timer 5 tea`, `note buy milk`, `find milk`) with

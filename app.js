@@ -22,6 +22,7 @@ let timers   = store.get("timers", []);     // [{id, name, endAt}]
 let activity = store.get("activity", []);   // [{at, cmd, outcome}]
 let muted    = store.get("muted", false);
 let voiceEnabled = store.get("voiceEnabled", false); // persistent voice control toggle
+let selectedVoiceURI = store.get("selectedVoiceURI", null); // TTS voice selection
 
 /* ============================ dom refs ============================ */
 
@@ -33,27 +34,66 @@ const voiceBtn   = $("#btn-voice");
 const muteBtn    = $("#btn-mute");
 const stopBtn    = $("#btn-stop");
 const modelBtn   = $("#btn-model");
-const statusPill = $("#status-pill");
-const statusText = $("#status-text");
+const transcriptBtn = $("#btn-transcript");
+const statusRing = $("#status-ring");
+const captionCurrent = $("#caption-current");
+const captionReply = $("#caption-reply");
 const timerStrip = $("#timer-strip");
 const voiceHint  = $("#voice-hint");
 const chipsEl    = $("#chips");
 const modelPanel = $("#model-panel");
 const modelList  = $("#model-list");
 const modelClose = $("#btn-model-close");
+const drawer     = $("#transcript-drawer");
+const drawerClose = $("#btn-drawer-close");
+const voiceSettingsBtn = $("#btn-voice-settings");
+const voiceSettingsPanel = $("#voice-settings-panel");
+const voiceListEl = $("#voice-list");
+const refreshVoicesBtn = $("#btn-refresh-voices");
+const voiceSettingsClose = $("#btn-voice-settings-close");
 
 /* ============================ state machine ============================ */
 
-const STATES = ["idle", "listening", "processing", "speaking", "error"];
-let state = "idle";
+const STATES = ["off", "waiting", "listening-for-command", "processing", "speaking"];
+let state = "off";
 
 function setState(next, detail) {
   state = next;
-  statusPill.className = "status state-" + next;
-  statusText.textContent = next.toUpperCase() + (detail ? " — " + detail : "");
+  
+  // Update status ring class
+  statusRing.className = "status-ring state-" + next.replace(/-/g, "_");
+  
+  // Update active label
+  document.querySelectorAll(".state-label").forEach(el => el.classList.remove("active"));
+  const labelMap = {
+    "off": "#label-off",
+    "waiting": "#label-waiting",
+    "listening-for-command": "#label-listening",
+    "processing": "#label-processing",
+    "speaking": "#label-speaking"
+  };
+  if (labelMap[next]) {
+    $(labelMap[next]).classList.add("active");
+  }
 }
 
 /* ============================ conversation log ============================ */
+
+let drawerOpen = false;
+
+function toggleDrawer(forceState) {
+  drawerOpen = forceState !== undefined ? forceState : !drawerOpen;
+  
+  if (drawerOpen) {
+    drawer.classList.add("open");
+    document.querySelector(".console-frame").classList.add("drawer-open");
+    transcriptBtn.textContent = "📜 hide transcript";
+  } else {
+    drawer.classList.remove("open");
+    document.querySelector(".console-frame").classList.remove("drawer-open");
+    transcriptBtn.textContent = "📜 transcript";
+  }
+}
 
 function addMsg(role, text) {
   const wrap = document.createElement("div");
@@ -67,6 +107,56 @@ function addMsg(role, text) {
   wrap.append(tag, body);
   logEl.appendChild(wrap);
   logEl.scrollTop = logEl.scrollHeight;
+  
+  // Update captions if this is an assistant reply
+  if (role === "axiom") {
+    captionReply.innerHTML = ""; // Clear previous content
+    
+    // Add AXIOM label
+    const label = document.createElement("span");
+    label.className = "caption-label axiom";
+    label.textContent = "AXIOM";
+    captionReply.appendChild(label);
+    
+    // Add reply text
+    const textNode = document.createTextNode(text);
+    captionReply.appendChild(textNode);
+    
+    captionReply.classList.remove("hidden");
+    
+    // Check if reply is long (>4 lines approximately)
+    const lineCount = text.split("\n").length;
+    const charCount = text.length;
+    const isLong = lineCount > 4 || charCount > 280; // Rough estimate: ~70 chars per line
+    
+    if (isLong) {
+      captionReply.classList.add("preview");
+      
+      // Add "Read full reply" button
+      const existingBtn = captionReply.querySelector(".read-full-btn");
+      if (existingBtn) existingBtn.remove();
+      
+      const btn = document.createElement("button");
+      btn.className = "read-full-btn";
+      btn.textContent = "Read full reply →";
+      btn.addEventListener("click", () => {
+        toggleDrawer(true);
+        // Scroll to this message in the transcript
+        setTimeout(() => {
+          const msgs = logEl.querySelectorAll(".msg.axiom");
+          if (msgs.length > 0) {
+            msgs[msgs.length - 1].scrollIntoView({ behavior: "smooth", block: "start" });
+          }
+        }, 300);
+      });
+      captionReply.appendChild(btn);
+    } else {
+      captionReply.classList.remove("preview");
+      const existingBtn = captionReply.querySelector(".read-full-btn");
+      if (existingBtn) existingBtn.remove();
+    }
+  }
+  
   return body;
 }
 
@@ -89,6 +179,15 @@ function speak(text) {
   }
   const u = new SpeechSynthesisUtterance(text);
   u.rate = 1.02;
+  
+  // Use selected voice if available
+  if (selectedVoiceURI && availableVoices.length > 0) {
+    const voice = availableVoices.find(v => v.voiceURI === selectedVoiceURI);
+    if (voice) {
+      u.voice = voice;
+    }
+  }
+  
   u.onstart = () => { setState("speaking"); stopBtn.classList.remove("hidden"); };
   u.onend = u.onerror = () => {
     currentUtterance = null;
@@ -119,11 +218,7 @@ stopBtn.addEventListener("click", () => {
   addMsg("system", "Speech stopped.");
 });
 
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && (state === "speaking" || currentUtterance)) {
-    stopSpeaking(); setState("idle");
-  }
-});
+// Note: Escape key handler moved to wiring section at bottom of file
 
 /* ============================ speech input (wake-word) ============================ */
 
@@ -415,6 +510,25 @@ voiceBtn.addEventListener("click", () => {
   }
 });
 
+// Voice settings panel toggle
+voiceSettingsBtn.addEventListener("click", () => {
+  const isHidden = voiceSettingsPanel.classList.contains("hidden");
+  if (isHidden) {
+    voiceSettingsPanel.classList.remove("hidden");
+    loadVoices(); // Refresh voices when opening
+  } else {
+    voiceSettingsPanel.classList.add("hidden");
+  }
+});
+
+voiceSettingsClose.addEventListener("click", () => {
+  voiceSettingsPanel.classList.add("hidden");
+});
+
+refreshVoicesBtn.addEventListener("click", () => {
+  loadVoices();
+});
+
 // Initialize voice button UI on load
 updateVoiceBtnUI();
 
@@ -464,9 +578,11 @@ briefing               time + notes + active timers at a glance
 activity               recent commands and their outcomes
 calc 17*(3+4)          arithmetic: + - * / % ^, parentheses, decimals
 clear                  wipe the conversation log (saved data is untouched)
+show transcript        open the conversation transcript drawer
+hide transcript        close the conversation transcript drawer
 help                   show this list
 
-Anything you say by microphone is shown as text first — review it, then run it.`;
+Voice control: say "Axiom" or "Hey Axiom" to activate, then speak your command.`;
 
 function cmdHelp() { return HELP_TEXT; }
 
@@ -678,12 +794,28 @@ const COMMANDS = [
   { re: /^calc\b(?:\s+(.*))?$/i,         run: (m) => cmdCalc(m[1] || "") },
   { re: /^clear$/,                       run: () => { logEl.innerHTML = ""; addMsg("system", "Log cleared. Saved notes and timers are untouched."); return { ok: true, text: "" }; } },
   { re: /^(?:what can you do|commands list)$/i, run: () => ({ ok: true, text: cmdHelp() }) },
+  
+  // UI commands for transcript drawer (work offline, no Strata needed)
+  { re: /^show(?: me)? (?:the )?conversation transcript$/i, run: () => { toggleDrawer(true); return { ok: true, text: "Transcript drawer opened." }; } },
+  { re: /^hide(?: the)? conversation transcript$/i, run: () => { toggleDrawer(false); return { ok: true, text: "Transcript drawer closed." }; } },
+  
+  // Voice settings command
+  { re: /^voice settings?$/i, run: () => { 
+    voiceSettingsPanel.classList.remove("hidden");
+    loadVoices();
+    return { ok: true, text: "Voice settings panel opened." }; 
+  } },
 ];
 
 function runCommand(raw) {
   const text = raw.trim();
   if (!text) return;
   addMsg("user", text);
+  
+  // Update current utterance caption
+  captionCurrent.textContent = text;
+  captionCurrent.classList.remove("hidden");
+  
   cmdInput.value = "";
   setState("processing");
   showVoiceHint("");
@@ -980,6 +1112,114 @@ function executeToolCall(name, args) {
   }
 }
 
+/* ============================ voice settings (TTS) ============================ */
+
+const SAMPLE_TEXT = "AXIOM online. Your briefing is ready. You have one active timer and two saved notes.";
+
+let availableVoices = [];
+let voicesLoaded = false;
+
+function loadVoices() {
+  if (!ttsAvailable) {
+    voiceListEl.innerHTML = '<p style="color: var(--ink-dim);">Speech synthesis is not available in this browser.</p>';
+    return;
+  }
+  
+  const voices = speechSynthesis.getVoices();
+  availableVoices = voices;
+  voicesLoaded = true;
+  
+  if (voices.length === 0) {
+    voiceListEl.innerHTML = '<p style="color: var(--ink-dim);">No voices available. Try refreshing or check your browser settings.</p>';
+    return;
+  }
+  
+  voiceListEl.innerHTML = "";
+  
+  voices.forEach((voice, index) => {
+    const item = document.createElement("div");
+    item.className = "voice-item" + (voice.voiceURI === selectedVoiceURI ? " selected" : "");
+    
+    const info = document.createElement("div");
+    info.className = "voice-info";
+    
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "voice-name";
+    nameSpan.textContent = voice.name;
+    
+    const langSpan = document.createElement("span");
+    langSpan.className = "voice-lang";
+    langSpan.textContent = voice.lang;
+    
+    const localBadge = document.createElement("span");
+    localBadge.className = "voice-local" + (voice.localService ? "" : " remote");
+    localBadge.textContent = voice.localService ? "local" : "remote";
+    
+    info.append(nameSpan, langSpan, localBadge);
+    
+    const previewBtn = document.createElement("button");
+    previewBtn.className = "preview-btn";
+    previewBtn.textContent = "▶ Preview";
+    previewBtn.addEventListener("click", () => previewVoice(voice));
+    
+    const selectBtn = document.createElement("button");
+    selectBtn.className = "select-btn";
+    selectBtn.textContent = voice.voiceURI === selectedVoiceURI ? "✓ Selected" : "Select";
+    selectBtn.disabled = voice.voiceURI === selectedVoiceURI;
+    selectBtn.addEventListener("click", () => selectVoice(voice));
+    
+    item.append(info, previewBtn, selectBtn);
+    voiceListEl.appendChild(item);
+  });
+}
+
+function previewVoice(voice) {
+  if (!ttsAvailable || muted) return;
+  
+  // Pause recognition during preview (same as normal replies)
+  const wasVoiceEnabled = voiceEnabled;
+  if (wasVoiceEnabled && recognizer) {
+    try { recognizer.stop(); } catch {}
+  }
+  
+  speechSynthesis.cancel(); // Stop any ongoing speech
+  
+  const utterance = new SpeechSynthesisUtterance(SAMPLE_TEXT);
+  utterance.voice = voice;
+  utterance.rate = 1.0;
+  utterance.pitch = 1.0;
+  
+  utterance.onend = () => {
+    // Resume recognition if it was enabled
+    if (wasVoiceEnabled && voiceEnabled) {
+      setTimeout(() => {
+        try { recognizer.start(); } catch {}
+      }, 200);
+    }
+  };
+  
+  speechSynthesis.speak(utterance);
+}
+
+function selectVoice(voice) {
+  selectedVoiceURI = voice.voiceURI;
+  store.set("selectedVoiceURI", voice.voiceURI);
+  
+  // Update UI to show selection
+  loadVoices(); // Refresh list to update selected state
+  
+  addMsg("system", "Voice set to: " + voice.name + " (" + voice.lang + ")");
+}
+
+// Listen for voiceschanged event to refresh list dynamically
+if (ttsAvailable) {
+  speechSynthesis.addEventListener("voiceschanged", () => {
+    if (!voiceSettingsPanel.classList.contains("hidden")) {
+      loadVoices();
+    }
+  });
+}
+
 /* ============================ timer ticking ============================ */
 
 function renderTimers() {
@@ -1026,14 +1266,35 @@ chipsEl.addEventListener("click", (e) => {
   if (btn) runCommand(btn.dataset.cmd);
 });
 
+// Transcript drawer controls
+transcriptBtn.addEventListener("click", () => toggleDrawer());
+drawerClose.addEventListener("click", () => toggleDrawer(false));
+
+// Escape key closes drawer when focused, or stops speech
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    if (drawerOpen && drawer.contains(document.activeElement)) {
+      toggleDrawer(false);
+    } else if (state === "speaking" || currentUtterance) {
+      stopSpeaking();
+      setState("idle");
+    }
+  }
+});
+
 /* ============================ boot ============================ */
 
 updateMuteUI();
 renderTimers();
-setState(ttsAvailable || SR ? "idle" : "idle");
+setState("off"); // Start in voice-off state
 
 if (!ttsAvailable) {
   addMsg("system", "This browser has no speech synthesis. AXIOM will reply in the log only — all features still work.");
+} else {
+  // Load voices on boot (they may not be available immediately)
+  setTimeout(() => {
+    loadVoices();
+  }, 500);
 }
 
 // Initialize model selection on boot

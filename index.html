@@ -3,45 +3,117 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AXIOM — desktop assistant</title>
+<title>AXIOM — voice console</title>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<div class="frame">
 
-  <header class="hud-head">
+<!-- Main voice console screen -->
+<div class="console-frame">
+  
+  <!-- Header with controls -->
+  <header class="console-header">
     <div class="brand">
-      <div class="core" aria-hidden="true"><span></span></div>
-      <div class="brand-text">
-        <h1>AXIOM</h1>
-        <p>local desktop assistant</p>
-      </div>
+      <h1>AXIOM</h1>
+      <p class="tagline">voice console</p>
     </div>
-
-    <div class="head-right">
-      <div id="status-pill" class="status state-idle" role="status" aria-live="polite">
-        <span class="dot"></span><span id="status-text">IDLE</span>
-      </div>
-      <div class="voice-controls">
-        <button id="btn-model" class="icon-btn" type="button" title="Select LLM model">🤖 model</button>
-        <button id="btn-voice" class="icon-btn" type="button" title="Enable / disable voice control" aria-pressed="false">🎙 voice off</button>
-        <button id="btn-mute" class="icon-btn" type="button" title="Mute / unmute speech" aria-pressed="false">🔊 voice on</button>
-        <button id="btn-stop" class="icon-btn hidden" type="button" title="Stop speaking">⏹ stop</button>
-      </div>
+    
+    <div class="header-controls">
+      <button id="btn-transcript" class="ctrl-btn" type="button" title="Show conversation transcript">📜 transcript</button>
+      <button id="btn-model" class="ctrl-btn" type="button" title="Select LLM model">🤖 model</button>
+      <button id="btn-voice-settings" class="ctrl-btn" type="button" title="Voice settings">⚙️ voice settings</button>
+      <button id="btn-voice" class="ctrl-btn voice-toggle" type="button" aria-pressed="false" title="Enable / disable listening">
+        <span class="toggle-icon">🎙</span>
+        <span class="toggle-label">Enable Listening</span>
+      </button>
+      <button id="btn-mute" class="ctrl-btn" type="button" aria-pressed="false" title="Mute / unmute speech">🔊 voice on</button>
+      <button id="btn-stop" class="ctrl-btn hidden" type="button" title="Stop speaking">⏹ stop</button>
     </div>
   </header>
 
-  <section id="timer-strip" class="timer-strip hidden" aria-label="Active timers"></section>
+  <!-- Central status ring -->
+  <main class="console-main">
+    <div class="status-ring-container">
+      <div id="status-ring" class="status-ring state-off" role="status" aria-live="polite">
+        <div class="ring-inner"></div>
+        <div class="ring-pulse"></div>
+        <!-- Audio waveform visualization (decorative) -->
+        <svg class="waveform" viewBox="0 0 200 60" preserveAspectRatio="xMidYMid meet">
+          <g id="wave-bars">
+            <rect x="10" y="25" width="3" height="10" fill="currentColor"/>
+            <rect x="18" y="20" width="3" height="20" fill="currentColor"/>
+            <rect x="26" y="15" width="3" height="30" fill="currentColor"/>
+            <rect x="34" y="10" width="3" height="40" fill="currentColor"/>
+            <rect x="42" y="18" width="3" height="24" fill="currentColor"/>
+            <rect x="50" y="22" width="3" height="16" fill="currentColor"/>
+            <rect x="58" y="12" width="3" height="36" fill="currentColor"/>
+            <rect x="66" y="8" width="3" height="44" fill="currentColor"/>
+            <rect x="74" y="16" width="3" height="28" fill="currentColor"/>
+            <rect x="82" y="20" width="3" height="20" fill="currentColor"/>
+            <rect x="90" y="14" width="3" height="32" fill="currentColor"/>
+            <rect x="98" y="6" width="3" height="48" fill="currentColor"/>
+            <rect x="106" y="18" width="3" height="24" fill="currentColor"/>
+            <rect x="114" y="22" width="3" height="16" fill="currentColor"/>
+            <rect x="122" y="12" width="3" height="36" fill="currentColor"/>
+            <rect x="130" y="16" width="3" height="28" fill="currentColor"/>
+            <rect x="138" y="20" width="3" height="20" fill="currentColor"/>
+            <rect x="146" y="14" width="3" height="32" fill="currentColor"/>
+            <rect x="154" y="18" width="3" height="24" fill="currentColor"/>
+            <rect x="162" y="22" width="3" height="16" fill="currentColor"/>
+            <rect x="170" y="16" width="3" height="28" fill="currentColor"/>
+            <rect x="178" y="20" width="3" height="20" fill="currentColor"/>
+          </g>
+        </svg>
+      </div>
+      
+      <!-- State label below ring -->
+      <div class="state-label-below">
+        <span id="label-off" class="state-label active">VOICE OFF</span>
+        <span id="label-waiting" class="state-label">AWAITING WAKE PHRASE</span>
+        <span id="label-listening" class="state-label">LISTENING FOR COMMAND</span>
+        <span id="label-processing" class="state-label">PROCESSING</span>
+        <span id="label-speaking" class="state-label">SPEAKING</span>
+      </div>
+    </div>
+    
+    <!-- Captions below ring -->
+    <div class="captions">
+      <div id="caption-current" class="caption current hidden"></div>
+      <div id="caption-reply" class="caption reply hidden"></div>
+    </div>
+    
+    <!-- Timer strip (if any timers active) -->
+    <section id="timer-strip" class="timer-strip hidden" aria-label="Active timers"></section>
+  </main>
 
-  <main id="log" class="log" aria-live="polite" aria-label="Conversation log"></main>
-
-  <footer class="dock">
+  <!-- Footer with input and hints -->
+  <footer class="console-footer">
     <div id="voice-hint" class="voice-hint hidden"></div>
+    
     <div id="model-panel" class="model-panel hidden">
       <p class="model-panel-title">Available models from Strata:</p>
       <div id="model-list" class="model-list"></div>
-      <button id="btn-model-close" class="icon-btn" type="button">close</button>
+      <button id="btn-model-close" class="ctrl-btn" type="button">close</button>
     </div>
+    
+    <!-- Voice Settings Panel -->
+    <div id="voice-settings-panel" class="voice-settings-panel hidden">
+      <div class="panel-header">
+        <h3>Voice Settings</h3>
+        <button id="btn-voice-settings-close" class="close-btn" type="button" title="Close voice settings">✕</button>
+      </div>
+      
+      <p class="panel-description">Select a text-to-speech voice for AXIOM's spoken replies and timer announcements.</p>
+      
+      <div id="voice-list" class="voice-list">
+        <p class="loading-voices">Loading available voices...</p>
+      </div>
+      
+      <div class="voice-settings-footer">
+        <button id="btn-refresh-voices" class="ctrl-btn" type="button">🔄 Refresh voices</button>
+      </div>
+    </div>
+    
     <div class="chips" id="chips">
       <button class="chip" data-cmd="help" type="button">help</button>
       <button class="chip" data-cmd="briefing" type="button">briefing</button>
@@ -49,16 +121,29 @@
       <button class="chip" data-cmd="timers" type="button">timers</button>
       <button class="chip" data-cmd="calc 17*(3+4)" type="button">calc</button>
     </div>
+    
     <div class="input-row">
       <input id="cmd" type="text" autocomplete="off" spellcheck="false"
              placeholder='Type a command, e.g.  help   ·   timer 5 tea   ·   note buy milk'
              aria-label="Command input">
       <button id="btn-run" class="run-btn" type="button">RUN ▸</button>
     </div>
-    <p class="foot-note">Everything stays in this browser. No network calls from this app. Press <kbd>Enter</kbd> to run · <kbd>Esc</kbd> stops speech.</p>
+    
+    <p class="foot-note">Everything stays in this browser. Press <kbd>Enter</kbd> to run · <kbd>Esc</kbd> stops speech or closes drawer.</p>
   </footer>
 
 </div>
+
+<!-- Transcript side drawer -->
+<aside id="transcript-drawer" class="transcript-drawer closed" aria-label="Conversation transcript">
+  <div class="drawer-header">
+    <h2>Conversation Transcript</h2>
+    <button id="btn-drawer-close" class="close-btn" type="button" title="Close transcript (Esc)">✕</button>
+  </div>
+  
+  <main id="log" class="transcript-log" aria-live="polite"></main>
+</aside>
+
 <script src="app.js"></script>
 </body>
 </html>
