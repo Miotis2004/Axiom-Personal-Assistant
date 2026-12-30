@@ -33,9 +33,7 @@ division by zero and malformed expressions with specific messages.
 ## Voice design
 - Push-to-talk: hold the mic button (pointerdown/up), with keyboard
   Space/Enter support on the button for accessibility.
-- Recognized transcript is loaded into the text input, selected, and **never
-  auto-executed** — the user reviews/edits and presses Enter or RUN. This
-  satisfies "show the recognized text before running the command".
+- Recognized transcript is loaded into the text input and **auto-submitted** when the mic button is released. The user sees the recognized text in the input box before it runs, but doesn't need to press Enter or RUN — releasing the mic triggers execution automatically. This provides a hands-free voice workflow while still showing what was heard. For typed commands, Enter/RUN still works as before.
 - `speechSynthesis` output has a mute toggle (persisted) and a stop button;
   `Esc` also stops speech.
 - All voice failures land in the log with an explicit "you can keep typing"

@@ -150,7 +150,7 @@ if (!SR) {
   recognizer.onstart = () => {
     setState("listening");
     micBtn.classList.add("live");
-    showVoiceHint("Listening… release the mic button when done. You can review the text before running it.");
+    showVoiceHint("Listening… release the mic button when done.");
   };
 
   recognizer.onresult = (ev) => {
@@ -162,8 +162,11 @@ if (!SR) {
     if (final) {
       cmdInput.value = final.trim();
       cmdInput.focus();
-      cmdInput.select();
-      showVoiceHint("Transcript ready — edit it if needed, then press Enter or RUN.");
+      showVoiceHint("Transcript ready — sending to AXIOM…");
+      // Auto-submit on final transcript when mic is released
+      if (!micHeld) {
+        setTimeout(() => runCommand(cmdInput.value), 100);
+      }
     } else if (interim) {
       showVoiceHint("Hearing: “" + interim.trim() + "”");
     }
@@ -191,7 +194,12 @@ if (!SR) {
   recognizer.onend = () => {
     micBtn.classList.remove("live");
     if (state === "listening") setState("idle");
-    if (!cmdInput.value) showVoiceHint("");
+    // Auto-submit if we have a final transcript and mic was released
+    if (!micHeld && cmdInput.value.trim()) {
+      setTimeout(() => runCommand(cmdInput.value), 100);
+    } else if (!cmdInput.value) {
+      showVoiceHint("");
+    }
   };
 
   // Push-to-talk: hold with mouse/touch. Click (press+release quickly) also works as toggle.
