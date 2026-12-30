@@ -1,0 +1,532 @@
+diff --git a/electron/main.js b/electron/main.js
+index c16f42f..33a5d57 100644
+--- a/electron/main.js
++++ b/electron/main.js
+@@ -1,5 +1,7 @@
+ const { app, BrowserWindow, Tray, Menu, ipcMain } = require('electron');
+ const path = require('path');
++const { spawn } = require('node:child_process');
++const startRecognition = require('./services/recognition');
+ 
+ // Service layer imports
+ const SettingsStore = require('./services/settings-store');
+@@ -8,10 +10,92 @@ const InferenceClient = require('./services/inference-client');
+ 
+ let mainWindow = null;
+ let tray = null;
++let trayMenu = null;
+ let settingsStore = null;
+ let commandDispatcher = null;
+ let inferenceClient = null;
+ let timerInterval = null;
++let stopRecognition = null;
++let speechProcess = null;
++
++function stopSpeech() {
++  if (speechProcess) speechProcess.kill();
++  speechProcess = null;
++}
++
++ipcMain.handle('speak-text', (event, text) => {
++  if (event.sender !== mainWindow?.webContents || process.platform !== 'win32') return false;
++  if (typeof text !== 'string' || !text.trim() || text.length > 32000) return false;
++  stopSpeech();
++  const executable = path.join(process.env.SystemRoot || 'C:\\Windows',
++    'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
++  const script = path.join(__dirname, 'speak.ps1')
++    .replace(/app\.asar([/\\])/, 'app.asar.unpacked$1');
++  return new Promise((resolve) => {
++    const child = spawn(executable, ['-NoProfile', '-NonInteractive', '-File', script], {
++      windowsHide: true,
++      stdio: ['pipe', 'ignore', 'ignore']
++    });
++    speechProcess = child;
++    child.stdin.on('error', () => {});
++    child.on('error', () => resolve(false));
++    child.on('close', (code) => {
++      if (speechProcess === child) speechProcess = null;
++      resolve(code === 0);
++    });
++    child.stdin.end(text, 'utf8');
++  });
++});
++
++ipcMain.handle('stop-speech', (event) => {
++  if (event.sender === mainWindow?.webContents) stopSpeech();
++});
++
++ipcMain.handle('show-console', (event) => {
++  if (event.sender === mainWindow?.webContents) {
++    mainWindow.show();
++    mainWindow.focus();
++  }
++});
++
++function disableRecognition() {
++  const stop = stopRecognition;
++  stopRecognition = null;
++  if (stop) stop();
++}
++
++function syncTrayListening(enabled) {
++  const item = trayMenu?.getMenuItemById('listen');
++  if (item) item.checked = enabled;
++}
++
++function sendVoiceEvent(event) {
++  if (event.kind === 'ready') syncTrayListening(true);
++  if (event.kind === 'error') syncTrayListening(false);
++  if (mainWindow && !mainWindow.isDestroyed()) {
++    mainWindow.webContents.send('speech-recognition', event);
++  }
++}
++
++ipcMain.handle('set-speech-recognition', (event, enabled) => {
++  if (event.sender !== mainWindow?.webContents) return false;
++  if (!enabled) {
++    disableRecognition();
++    syncTrayListening(false);
++    return true;
++  }
++  if (process.platform !== 'win32') {
++    sendVoiceEvent({ kind: 'error', text: 'Desktop microphone input currently requires Windows.' });
++    return false;
++  }
++  if (!stopRecognition) {
++    const stop = startRecognition(sendVoiceEvent, () => {
++      if (stopRecognition === stop) stopRecognition = null;
++    });
++    stopRecognition = stop;
++  }
++  return true;
++});
+ 
+ function initServices() {
+   settingsStore = new SettingsStore();
+@@ -88,7 +172,7 @@ function createTray() {
+   try {
+     tray = new Tray(iconPath);
+     
+-    const contextMenu = Menu.buildFromTemplate([
++    trayMenu = Menu.buildFromTemplate([
+       {
+         label: 'Show AXIOM',
+         click: () => {
+@@ -96,6 +180,7 @@ function createTray() {
+         }
+       },
+       {
++        id: 'listen',
+         label: 'Enable Listening',
+         type: 'checkbox',
+         checked: false,
+@@ -115,7 +200,7 @@ function createTray() {
+       }
+     ]);
+     
+-    tray.setContextMenu(contextMenu);
++    tray.setContextMenu(trayMenu);
+     tray.setToolTip('AXIOM Desktop Assistant');
+     
+     // Double-click tray to show window
+@@ -151,6 +236,8 @@ app.on('activate', () => {
+ });
+ 
+ app.on('before-quit', () => {
++  disableRecognition();
++  stopSpeech();
+   app.isQuitting = true;
+   if (timerInterval) {
+     clearInterval(timerInterval);
+diff --git a/electron/preload.js b/electron/preload.js
+index decf9c4..7668bfc 100644
+--- a/electron/preload.js
++++ b/electron/preload.js
+@@ -3,6 +3,16 @@ const { contextBridge, ipcRenderer } = require('electron');
+ // Expose protected methods that allow the renderer process
+ // to use ipcRenderer without exposing the entire object
+ contextBridge.exposeInMainWorld('electronAPI', {
++  nativeSpeech: process.platform === 'win32',
++  speakText: (text) => ipcRenderer.invoke('speak-text', text),
++  stopSpeech: () => ipcRenderer.invoke('stop-speech'),
++  showConsole: () => ipcRenderer.invoke('show-console'),
++  setSpeechRecognition: (enabled) => ipcRenderer.invoke('set-speech-recognition', enabled),
++  onSpeechRecognition: (callback) => {
++    const listener = (_event, data) => callback(data);
++    ipcRenderer.on('speech-recognition', listener);
++    return () => ipcRenderer.removeListener('speech-recognition', listener);
++  },
+   getAppVersion: () => ipcRenderer.invoke('get-app-version'),
+   
+   // Command dispatch — main entry point for user input
+@@ -25,12 +35,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
+   
+   // Voice control events from main process
+   onToggleListening: (callback) => {
+-    ipcRenderer.on('toggle-listening', (event, enabled) => callback(enabled));
++    const listener = (_event, enabled) => callback(enabled);
++    ipcRenderer.on('toggle-listening', listener);
++    return () => ipcRenderer.removeListener('toggle-listening', listener);
+   },
+   
+   // Timer completion event from main process
+   onTimerComplete: (callback) => {
+-    ipcRenderer.on('timer-complete', (event, data) => callback(data));
++    const listener = (_event, data) => callback(data);
++    ipcRenderer.on('timer-complete', listener);
++    return () => ipcRenderer.removeListener('timer-complete', listener);
+   },
+   
+   // Send listening state to main process (for tray menu sync)
+diff --git a/electron/services/recognition.js b/electron/services/recognition.js
+new file mode 100644
+index 0000000..12c6063
+--- /dev/null
++++ b/electron/services/recognition.js
+@@ -0,0 +1,46 @@
++const { spawn } = require('node:child_process');
++const { createInterface } = require('node:readline');
++const path = require('node:path');
++
++module.exports = function startRecognition(send, ended) {
++  const executable = path.join(process.env.SystemRoot || 'C:\\Windows',
++    'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
++  const script = path.join(__dirname, '..', 'speech-recognition.ps1')
++    .replace(/app\.asar([/\\])/, 'app.asar.unpacked$1');
++  const child = spawn(executable, ['-NoProfile', '-NonInteractive', '-File', script], {
++    windowsHide: true,
++    stdio: ['ignore', 'pipe', 'pipe']
++  });
++  let stopped = false;
++  let reportedError = false;
++  let diagnostic = '';
++  const lines = createInterface({ input: child.stdout });
++  lines.on('line', (line) => {
++    if (stopped) return;
++    let event;
++    try { event = JSON.parse(line); } catch { return; }
++    if (event.kind === 'error') reportedError = true;
++    send(event);
++  });
++  child.stderr.on('data', (chunk) => {
++    diagnostic = (diagnostic + chunk.toString()).slice(-1200);
++  });
++  child.on('error', (error) => {
++    if (!stopped) {
++      reportedError = true;
++      send({ kind: 'error', text: error.message });
++    }
++  });
++  child.on('close', () => {
++    lines.close();
++    if (!stopped && !reportedError) {
++      send({ kind: 'error', text: diagnostic.trim() || 'Windows speech recognition stopped.' });
++    }
++    ended();
++  });
++  return () => {
++    stopped = true;
++    lines.close();
++    child.kill();
++  };
++};
+diff --git a/electron/speak.ps1 b/electron/speak.ps1
+new file mode 100644
+index 0000000..a568b82
+--- /dev/null
++++ b/electron/speak.ps1
+@@ -0,0 +1,10 @@
++$ErrorActionPreference = 'Stop'
++[Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
++Add-Type -AssemblyName System.Speech
++$synthesizer = [System.Speech.Synthesis.SpeechSynthesizer]::new()
++try {
++    $synthesizer.SetOutputToDefaultAudioDevice()
++    $synthesizer.Speak([Console]::In.ReadToEnd())
++} finally {
++    $synthesizer.Dispose()
++}
+diff --git a/electron/speech-recognition.ps1 b/electron/speech-recognition.ps1
+new file mode 100644
+index 0000000..fb65a69
+--- /dev/null
++++ b/electron/speech-recognition.ps1
+@@ -0,0 +1,28 @@
++$ErrorActionPreference = 'Stop'
++[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
++
++function Send-Event($kind, $text) {
++    [Console]::WriteLine((@{ kind = $kind; text = $text } | ConvertTo-Json -Compress))
++}
++
++$recognizer = $null
++try {
++    Add-Type -AssemblyName System.Speech
++    $installed = [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers()
++    $english = $installed | Where-Object { $_.Culture.TwoLetterISOLanguageName -eq 'en' } | Select-Object -First 1
++    if (!$english) { throw 'Install an English Windows speech recognition language before enabling listening.' }
++
++    $recognizer = [System.Speech.Recognition.SpeechRecognitionEngine]::new($english)
++    $recognizer.LoadGrammar([System.Speech.Recognition.DictationGrammar]::new())
++    $recognizer.SetInputToDefaultAudioDevice()
++    Send-Event ready ''
++    while ($true) {
++        $result = $recognizer.Recognize([TimeSpan]::FromSeconds(3))
++        if ($result -and $result.Text) { Send-Event result $result.Text }
++    }
++} catch {
++    Send-Event error $_.Exception.Message
++    exit 1
++} finally {
++    if ($recognizer) { $recognizer.Dispose() }
++}
+diff --git a/src/App.jsx b/src/App.jsx
+index f7261e2..e48b675 100644
+--- a/src/App.jsx
++++ b/src/App.jsx
+@@ -3,6 +3,7 @@ import StatusRing from './components/StatusRing';
+ import Captions from './components/Captions';
+ import TranscriptDrawer from './components/TranscriptDrawer';
+ import CommandInput from './components/CommandInput';
++import useDesktopVoice from './hooks/useDesktopVoice';
+ 
+ function App() {
+   const [state, setState] = useState('off');
+@@ -13,6 +14,15 @@ function App() {
+   const [error, setError] = useState(null);
+   const [modelId, setModelId] = useState(null);
+ 
++  const [timerAnnouncement, setTimerAnnouncement] = useState(null);
++  const voice = useDesktopVoice((input) => handleCommand(input));
++  const speakRef = React.useRef(voice.speak);
++  speakRef.current = voice.speak;
++
++  useEffect(() => {
++    if (timerAnnouncement) speakRef.current(timerAnnouncement.text);
++  }, [timerAnnouncement]);
++
+   // Hydrate initial state from main process on mount
+   useEffect(() => {
+     if (!window.electronAPI) {
+@@ -40,7 +50,7 @@ function App() {
+     });
+ 
+     // Listen for timer completion events from main process
+-    window.electronAPI.onTimerComplete((data) => {
++    return window.electronAPI.onTimerComplete((data) => {
+       const alertMsg = {
+         id: Date.now(),
+         role: 'axiom',
+@@ -49,11 +59,7 @@ function App() {
+       };
+       setMessages(prev => [...prev, alertMsg]);
+       setLatestReply(alertMsg.text);
+-    });
+-
+-    // Listen for tray toggle-listening
+-    window.electronAPI.onToggleListening((enabled) => {
+-      console.log('Tray toggled listening:', enabled);
++      setTimerAnnouncement({ text: 'Timer complete: ' + data.name });
+     });
+   }, []);
+ 
+@@ -61,6 +67,12 @@ function App() {
+     if (!command || !command.trim()) return;
+     
+     const trimmed = command.trim();
++    if (/^(?:show(?: me)?|hide)(?: the)? (?:conversation )?transcript[.!?]?$/i.test(trimmed)) {
++      const show = /^show/i.test(trimmed);
++      setDrawerOpen(show);
++      if (show) window.electronAPI.showConsole().catch(() => {});
++      return;
++    }
+     setError(null);
+     setCurrentUtterance(trimmed);
+     setState('processing');
+@@ -89,6 +101,7 @@ function App() {
+         };
+         setMessages(prev => [...prev, axiomMsg]);
+         setLatestReply(replyText);
++        speakRef.current(replyText);
+         setState('off');
+       } else {
+         // Surface the error in UI
+@@ -133,6 +146,15 @@ function App() {
+           </span>
+         )}
+         <div className="header-controls">
++          <button className="ctrl-btn" onClick={() => voice.setEnabled(!voice.listening)}>
++            {voice.listening ? 'Disable Listening' : 'Enable Listening'}
++          </button>
++          <button className="ctrl-btn" onClick={voice.toggleMute} aria-pressed={voice.muted}>
++            {voice.muted ? 'Unmute' : 'Mute'}
++          </button>
++          {voice.status === 'speaking' && (
++            <button className="ctrl-btn" onClick={voice.stopSpeaking}>Stop Speaking</button>
++          )}
+           <button 
+             className="ctrl-btn" 
+             onClick={() => setDrawerOpen(!drawerOpen)}
+@@ -142,6 +164,8 @@ function App() {
+         </div>
+       </header>
+ 
++      {voice.voiceError && <div className="error-banner" role="status">{voice.voiceError}</div>}
++
+       {error && (
+         <div className="error-banner" onClick={() => setError(null)}>
+           ⚠️ {error} <span className="dismiss">✕</span>
+@@ -149,7 +173,7 @@ function App() {
+       )}
+ 
+       <main className="console-main">
+-        <StatusRing state={state} />
++        <StatusRing state={state === 'processing' ? state : voice.status} />
+         
+         <Captions 
+           currentUtterance={currentUtterance}
+diff --git a/src/hooks/useDesktopVoice.js b/src/hooks/useDesktopVoice.js
+new file mode 100644
+index 0000000..f11fd51
+--- /dev/null
++++ b/src/hooks/useDesktopVoice.js
+@@ -0,0 +1,139 @@
++import { useEffect, useRef, useState } from 'react';
++
++export default function useDesktopVoice(onCommand) {
++  const [listening, setListening] = useState(false);
++  const [status, setStatus] = useState('off');
++  const [voiceError, setVoiceError] = useState('');
++  const [muted, setMuted] = useState(() => localStorage.getItem('axiom.desktop.muted') === 'true');
++  const command = useRef(onCommand);
++  command.current = onCommand;
++  const enabled = useRef(false);
++  const wakeTimeout = useRef(null);
++  const utterance = useRef(null);
++  const ignoreUntil = useRef(0);
++
++  function resetWake() {
++    clearTimeout(wakeTimeout.current);
++    wakeTimeout.current = null;
++  }
++
++  async function setEnabled(value) {
++    resetWake();
++    enabled.current = value;
++    setListening(value);
++    setVoiceError('');
++    setStatus('off');
++    try {
++      await window.electronAPI.setSpeechRecognition(value);
++    } catch (error) {
++      enabled.current = false;
++      setListening(false);
++      setVoiceError(error.message);
++    }
++  }
++
++  function stopSpeaking() {
++    if (!utterance.current) return;
++    utterance.current = null;
++    ignoreUntil.current = Date.now() + 800;
++    if (window.electronAPI.nativeSpeech) window.electronAPI.stopSpeech().catch(() => {});
++    else window.speechSynthesis?.cancel();
++    setStatus(enabled.current ? 'waiting' : 'off');
++  }
++
++  function speak(text) {
++    if (muted || !text) return;
++    stopSpeaking();
++    resetWake();
++    const plainText = text.replace(/[*`]/g, '').trim();
++    if (!plainText) return;
++    const native = window.electronAPI.nativeSpeech;
++    if (!native && (!window.speechSynthesis || !window.SpeechSynthesisUtterance)) {
++      setVoiceError('Speech output is unavailable.');
++      return;
++    }
++    const next = native ? {} : new SpeechSynthesisUtterance(plainText);
++    utterance.current = next;
++    setStatus('speaking');
++    const finish = () => {
++      if (utterance.current !== next) return;
++      utterance.current = null;
++      ignoreUntil.current = Date.now() + 800;
++      setStatus(enabled.current ? 'waiting' : 'off');
++    };
++    if (native) {
++      window.electronAPI.speakText(plainText).then((ok) => {
++        if (utterance.current !== next) return;
++        if (!ok) setVoiceError('Windows speech output failed.');
++        finish();
++      }).catch((error) => {
++        if (utterance.current !== next) return;
++        setVoiceError(error.message);
++        finish();
++      });
++      return;
++    }
++    next.onend = finish;
++    next.onerror = (event) => {
++      if (utterance.current !== next) return;
++      setVoiceError('Speech output failed: ' + event.error);
++      finish();
++    };
++    window.speechSynthesis.speak(next);
++  }
++
++  function toggleMute() {
++    const next = !muted;
++    setMuted(next);
++    localStorage.setItem('axiom.desktop.muted', String(next));
++    if (next) stopSpeaking();
++  }
++
++  useEffect(() => {
++    const api = window.electronAPI;
++    if (!api?.onSpeechRecognition) return;
++    const unsubscribe = api.onSpeechRecognition(({ kind, text }) => {
++      if (!enabled.current) return;
++      if (kind === 'error') {
++        enabled.current = false;
++        resetWake();
++        setListening(false);
++        setStatus('off');
++        setVoiceError(text);
++        return;
++      }
++      if (kind === 'ready') {
++        setStatus(utterance.current ? 'speaking' : 'waiting');
++        return;
++      }
++      if (kind !== 'result' || utterance.current || Date.now() < ignoreUntil.current) return;
++      const spoken = text.trim();
++      const wake = /^(?:hey[ ,]+)?axiom\b[\s,.:!?-]*/i.exec(spoken);
++      if (!wake && !wakeTimeout.current) return;
++      const input = wake ? spoken.slice(wake[0].length).trim() : spoken;
++      resetWake();
++      if (!input) {
++        setStatus('listening');
++        wakeTimeout.current = setTimeout(() => {
++          wakeTimeout.current = null;
++          setStatus('waiting');
++        }, 5000);
++        return;
++      }
++      setStatus('waiting');
++      command.current(input);
++    });
++    const unsubscribeTray = api.onToggleListening(setEnabled);
++    return () => {
++      unsubscribe();
++      unsubscribeTray();
++      resetWake();
++      enabled.current = false;
++      api.setSpeechRecognition(false).catch(() => {});
++      if (utterance.current && api.nativeSpeech) api.stopSpeech().catch(() => {});
++      else if (utterance.current) window.speechSynthesis?.cancel();
++    };
++  }, []);
++
++  return { listening, status, muted, voiceError, setEnabled, speak, stopSpeaking, toggleMute };
++}

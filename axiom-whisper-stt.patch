@@ -1,0 +1,127 @@
+diff --git a/electron/services/recognition.js b/electron/services/recognition.js
+index 12c6063..6be00c3 100644
+--- a/electron/services/recognition.js
++++ b/electron/services/recognition.js
+@@ -3,13 +3,13 @@ const { createInterface } = require('node:readline');
+ const path = require('node:path');
+ 
+ module.exports = function startRecognition(send, ended) {
+-  const executable = path.join(process.env.SystemRoot || 'C:\\Windows',
+-    'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+-  const script = path.join(__dirname, '..', 'speech-recognition.ps1')
++  const executable = process.env.AXIOM_WHISPER_PYTHON || 'python.exe';
++  const script = path.join(__dirname, '..', 'whisper-recognition.py')
+     .replace(/app\.asar([/\\])/, 'app.asar.unpacked$1');
+-  const child = spawn(executable, ['-NoProfile', '-NonInteractive', '-File', script], {
++  const child = spawn(executable, ['-u', script], {
+     windowsHide: true,
+-    stdio: ['ignore', 'pipe', 'pipe']
++    stdio: ['ignore', 'pipe', 'pipe'],
++    env: { ...process.env, PYTHONIOENCODING: 'utf-8' }
+   });
+   let stopped = false;
+   let reportedError = false;
+@@ -28,13 +28,13 @@ module.exports = function startRecognition(send, ended) {
+   child.on('error', (error) => {
+     if (!stopped) {
+       reportedError = true;
+-      send({ kind: 'error', text: error.message });
++      send({ kind: 'error', text: `Cannot start Whisper: ${error.message}. Set AXIOM_WHISPER_PYTHON to the speech virtual environment Python.` });
+     }
+   });
+   child.on('close', () => {
+     lines.close();
+     if (!stopped && !reportedError) {
+-      send({ kind: 'error', text: diagnostic.trim() || 'Windows speech recognition stopped.' });
++      send({ kind: 'error', text: diagnostic.trim() || 'Whisper recognition stopped.' });
+     }
+     ended();
+   });
+diff --git a/electron/whisper-recognition.py b/electron/whisper-recognition.py
+new file mode 100644
+index 0000000..193f8c3
+--- /dev/null
++++ b/electron/whisper-recognition.py
+@@ -0,0 +1,82 @@
++"""Local AXIOM microphone worker. Emit one JSON line per final transcript."""
++
++import json
++import os
++import queue
++from collections import deque
++
++
++def emit(kind, text=""):
++    print(json.dumps({"kind": kind, "text": text}), flush=True)
++
++
++def utterances(blocks, np, threshold):
++    preroll = deque(maxlen=6)
++    active = []
++    voiced = 0
++    quiet = 0
++    while True:
++        block = blocks.get()
++        signal = np.frombuffer(block, dtype=np.int16).astype(np.float32) / 32768
++        loud = float(np.sqrt(np.mean(signal * signal))) >= threshold
++        if not active:
++            preroll.append(signal)
++            if loud:
++                active = list(preroll)
++                preroll.clear()
++                voiced = 1
++                quiet = 0
++            continue
++        active.append(signal)
++        voiced += int(loud)
++        quiet = 0 if loud else quiet + 1
++        if quiet >= 12 or len(active) >= 240:
++            if voiced >= 4:
++                yield np.concatenate(active)
++            active = []
++            voiced = 0
++            quiet = 0
++
++
++def main():
++    import numpy as np
++    import sounddevice as sd
++    from faster_whisper import WhisperModel
++
++    model = WhisperModel(
++        os.environ.get("AXIOM_WHISPER_MODEL", "base.en"),
++        device="cpu",
++        compute_type="int8",
++    )
++    threshold = float(os.environ.get("AXIOM_WHISPER_THRESHOLD", "0.008"))
++    if not 0 < threshold < 1:
++        raise ValueError("AXIOM_WHISPER_THRESHOLD must be between 0 and 1.")
++    blocks = queue.Queue(maxsize=250)
++
++    def capture(data, _frames, _time, _status):
++        try:
++            blocks.put_nowait(bytes(data))
++        except queue.Full:
++            pass
++
++    with sd.RawInputStream(samplerate=16000, blocksize=800, channels=1,
++                           dtype="int16", callback=capture):
++        emit("ready")
++        for audio in utterances(blocks, np, threshold):
++            segments, _ = model.transcribe(
++                audio, language="en", beam_size=3,
++                condition_on_previous_text=False,
++                hotwords="Axiom",
++                vad_filter=True,
++            )
++            text = " ".join(segment.text.strip() for segment in segments).strip()
++            if text:
++                emit("result", text)
++
++
++if __name__ == "__main__":
++    try:
++        main()
++    except (ImportError, OSError, ValueError, RuntimeError) as error:
++        emit("error", str(error))
++        raise SystemExit(1)

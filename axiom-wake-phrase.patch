@@ -1,0 +1,21 @@
+--- a/electron/speech-recognition.ps1
++++ b/electron/speech-recognition.ps1
+@@ -1,4 +1,9 @@
+     $recognizer = [System.Speech.Recognition.SpeechRecognitionEngine]::new($english)
++    $wake = [System.Speech.Recognition.GrammarBuilder]::new()
++    $wake.Culture = $english.Culture
++    $phrases = [System.Speech.Recognition.Choices]::new([string[]]@('Axiom', 'Hey Axiom'))
++    $wake.Append($phrases)
++    $recognizer.LoadGrammar([System.Speech.Recognition.Grammar]::new($wake))
+     $recognizer.LoadGrammar([System.Speech.Recognition.DictationGrammar]::new())
+     $recognizer.SetInputToDefaultAudioDevice()
+     Send-Event ready ''
+--- a/src/hooks/useDesktopVoice.js
++++ b/src/hooks/useDesktopVoice.js
+@@ -1,5 +1,5 @@
+       const spoken = text.trim();
+-      const wake = /^(?:hey[ ,]+)?axiom\b[\s,.:!?-]*/i.exec(spoken);
++      const wake = /^(?:(?:hey[ ,]+|the\s+)?axiom\b[\s,.:!?-]*|hate\s+accion[.!?]*$)/i.exec(spoken);
+       if (!wake && !wakeTimeout.current) return;
+       const input = wake ? spoken.slice(wake[0].length).trim() : spoken;
+       resetWake();

@@ -3,6 +3,7 @@ import StatusRing from './components/StatusRing';
 import Captions from './components/Captions';
 import TranscriptDrawer from './components/TranscriptDrawer';
 import CommandInput from './components/CommandInput';
+import useDesktopVoice from './hooks/useDesktopVoice';
 
 function App() {
   const [state, setState] = useState('off');
@@ -12,6 +13,15 @@ function App() {
   const [latestReply, setLatestReply] = useState('');
   const [error, setError] = useState(null);
   const [modelId, setModelId] = useState(null);
+
+  const [timerAnnouncement, setTimerAnnouncement] = useState(null);
+  const voice = useDesktopVoice((input) => handleCommand(input));
+  const speakRef = React.useRef(voice.speak);
+  speakRef.current = voice.speak;
+
+  useEffect(() => {
+    if (timerAnnouncement) speakRef.current(timerAnnouncement.text);
+  }, [timerAnnouncement]);
 
   // Hydrate initial state from main process on mount
   useEffect(() => {
@@ -40,7 +50,7 @@ function App() {
     });
 
     // Listen for timer completion events from main process
-    window.electronAPI.onTimerComplete((data) => {
+    return window.electronAPI.onTimerComplete((data) => {
       const alertMsg = {
         id: Date.now(),
         role: 'axiom',
@@ -49,11 +59,7 @@ function App() {
       };
       setMessages(prev => [...prev, alertMsg]);
       setLatestReply(alertMsg.text);
-    });
-
-    // Listen for tray toggle-listening
-    window.electronAPI.onToggleListening((enabled) => {
-      console.log('Tray toggled listening:', enabled);
+      setTimerAnnouncement({ text: 'Timer complete: ' + data.name });
     });
   }, []);
 
@@ -61,6 +67,12 @@ function App() {
     if (!command || !command.trim()) return;
     
     const trimmed = command.trim();
+    if (/^(?:show(?: me)?|hide)(?: the)? (?:conversation )?transcript[.!?]?$/i.test(trimmed)) {
+      const show = /^show/i.test(trimmed);
+      setDrawerOpen(show);
+      if (show) window.electronAPI.showConsole().catch(() => {});
+      return;
+    }
     setError(null);
     setCurrentUtterance(trimmed);
     setState('processing');
@@ -89,6 +101,7 @@ function App() {
         };
         setMessages(prev => [...prev, axiomMsg]);
         setLatestReply(replyText);
+        speakRef.current(replyText);
         setState('off');
       } else {
         // Surface the error in UI
@@ -133,6 +146,15 @@ function App() {
           </span>
         )}
         <div className="header-controls">
+          <button className="ctrl-btn" onClick={() => voice.setEnabled(!voice.listening)}>
+            {voice.listening ? 'Disable Listening' : 'Enable Listening'}
+          </button>
+          <button className="ctrl-btn" onClick={voice.toggleMute} aria-pressed={voice.muted}>
+            {voice.muted ? 'Unmute' : 'Mute'}
+          </button>
+          {voice.status === 'speaking' && (
+            <button className="ctrl-btn" onClick={voice.stopSpeaking}>Stop Speaking</button>
+          )}
           <button 
             className="ctrl-btn" 
             onClick={() => setDrawerOpen(!drawerOpen)}
@@ -142,6 +164,8 @@ function App() {
         </div>
       </header>
 
+      {voice.voiceError && <div className="error-banner" role="status">{voice.voiceError}</div>}
+
       {error && (
         <div className="error-banner" onClick={() => setError(null)}>
           ⚠️ {error} <span className="dismiss">✕</span>
@@ -149,7 +173,7 @@ function App() {
       )}
 
       <main className="console-main">
-        <StatusRing state={state} />
+        <StatusRing state={state === 'processing' ? state : voice.status} />
         
         <Captions 
           currentUtterance={currentUtterance}
