@@ -178,6 +178,46 @@ function createWindow() {
     mainWindow.show();
   });
 
+  // Dev verification hook: with AXIOM_VERIFY_MEMORY=1 the app opens the
+  // Memory drawer automatically, captures its DOM state and a screenshot,
+  // and writes them to verify-memory-result.json / verify-memory-drawer.png
+  // in the project directory. Used for acceptance checks of the drawer UI.
+  if (process.env.AXIOM_VERIFY_MEMORY === '1') {
+    mainWindow.webContents.once('did-finish-load', async () => {
+      const fs = require('fs');
+      const resultPath = path.join(__dirname, '..', 'verify-memory-result.json');
+      const pngPath = path.join(__dirname, '..', 'verify-memory-drawer.png');
+      try {
+        await new Promise(r => setTimeout(r, 3000)); // let React mount
+        await mainWindow.webContents.executeJavaScript(`(() => {
+          const btn = [...document.querySelectorAll('button')].find(b => /memory/i.test(b.textContent || ''));
+          if (btn) btn.click();
+          return !!btn;
+        })()`);
+        await new Promise(r => setTimeout(r, 2000)); // drawer slide-in + list fetch
+        const state = await mainWindow.webContents.executeJavaScript(`(() => {
+          const drawer = document.querySelector('.memory-drawer');
+          const rect = drawer ? drawer.getBoundingClientRect() : null;
+          const entries = [...document.querySelectorAll('.memory-entry')].map(e => (e.textContent || '').replace(/\\s+/g, ' ').trim());
+          return {
+            drawerPresent: !!drawer,
+            drawerOnScreen: !!rect && rect.left < window.innerWidth && rect.right > 0,
+            entryCount: entries.length,
+            pinnedCount: document.querySelectorAll('.memory-entry--pinned').length,
+            entries: entries.slice(0, 12)
+          };
+        })()`);
+        const img = await mainWindow.webContents.capturePage();
+        fs.writeFileSync(pngPath, img.toPNG());
+        fs.writeFileSync(resultPath, JSON.stringify({ at: new Date().toISOString(), ...state }, null, 2));
+        console.log('VERIFY_MEMORY:', JSON.stringify(state));
+      } catch (e) {
+        try { fs.writeFileSync(resultPath, JSON.stringify({ error: String(e) }, null, 2)); } catch (_) {}
+        console.error('VERIFY_MEMORY error:', e);
+      }
+    });
+  }
+
   // Hide window instead of closing
   mainWindow.on('close', (e) => {
     if (!app.isQuitting) {

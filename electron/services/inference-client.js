@@ -31,10 +31,17 @@ class InferenceClient {
 
   /**
    * @param {string} message user message
-   * @param {Array} tools optional tool definitions
-   * @param {object} options {systemContext} — a bounded, per-request memory
-   *   context block. It is sent with the request but deliberately NOT stored
-   *   in history, so deleted/forgotten memories never linger in cached copies.
+   * @param {Array} tools optional tool definitions (OpenAI function schema)
+   * @param {object} options
+   *   {systemContext} — a bounded, per-request memory context block. Sent
+   *     with the request but deliberately NOT stored in history, so
+   *     deleted/forgotten memories never linger in cached copies.
+   *   {executeTool} — async (name, argsObject) => result. When tools and an
+   *     executor are both provided, the model may call tools mid-conversation;
+   *     the ACTUAL results are fed back and the loop continues until the
+   *     model produces a final answer (bounded by maxToolRounds). Intermediate
+   *     tool messages live only in the working copy — they are never persisted
+   *     into this.history, so only the final assistant reply is remembered.
    */
   async chat(message, tools = [], options = {}) {
     if (!this.model) {
@@ -43,32 +50,38 @@ class InferenceClient {
 
     // Add user message to history
     this.history.push({ role: 'user', content: message });
-    
+
     // Trim history if too long
     if (this.history.length > this.maxHistory) {
       this.history = this.history.slice(-this.maxHistory);
     }
 
-    const requestMessages = [];
+    const useTools = tools.length > 0 && typeof options.executeTool === 'function';
+    const maxRounds = options.maxToolRounds || 3;
+    let rounds = 0;
+
+    // Working copy of the conversation for this turn. The per-request system
+    // context and any tool exchanges exist only here, never in this.history.
+    const loopMessages = [];
     if (options.systemContext) {
-      requestMessages.push({ role: 'system', content: options.systemContext });
+      loopMessages.push({ role: 'system', content: options.systemContext });
     }
-    requestMessages.push(...this.history);
+    loopMessages.push(...this.history);
 
-    const requestBody = {
-      model: this.model,
-      messages: requestMessages,
-      max_tokens: 2048,
-      temperature: 0.7
-    };
+    while (true) {
+      const requestBody = {
+        model: this.model,
+        messages: loopMessages,
+        max_tokens: 2048,
+        temperature: 0.7
+      };
 
-    // Add tools if provided (for function calling)
-    if (tools.length > 0) {
-      requestBody.tools = tools;
-      requestBody.tool_choice = 'auto';
-    }
+      // Add tools if provided (for function calling)
+      if (useTools) {
+        requestBody.tools = tools;
+        requestBody.tool_choice = 'auto';
+      }
 
-    try {
       const response = await this.fetchJSON(
         `${this.baseUrl}/chat/completions`,
         'POST',
@@ -84,25 +97,43 @@ class InferenceClient {
         throw new Error('No response from model');
       }
 
-      const assistantMessage = choice.message;
-      
-      // Add assistant response to history
-      this.history.push(assistantMessage);
+      const assistantMessage = choice.message || {};
 
-      // Handle tool calls if present
-      if (assistantMessage.tool_calls && assistantMessage.tool_calls.length > 0) {
-        return await this.handleToolCalls(assistantMessage.tool_calls);
+      // Tool call round: execute for real, feed results back, continue.
+      if (useTools && rounds < maxRounds &&
+          Array.isArray(assistantMessage.tool_calls) && assistantMessage.tool_calls.length > 0) {
+        rounds++;
+        loopMessages.push(assistantMessage);
+        for (const toolCall of assistantMessage.tool_calls) {
+          let result;
+          try {
+            const args = JSON.parse(toolCall.function?.arguments || '{}');
+            result = await options.executeTool(toolCall.function?.name, args);
+          } catch (e) {
+            result = { error: e.message };
+          }
+          loopMessages.push({
+            role: 'tool',
+            tool_call_id: toolCall.id,
+            content: typeof result === 'string' ? result : JSON.stringify(result)
+          });
+        }
+        continue;
+      }
+
+      const content = assistantMessage.content || '';
+
+      // Only the final assistant reply is persisted into history.
+      this.history.push({ role: 'assistant', content });
+      if (this.history.length > this.maxHistory) {
+        this.history = this.history.slice(-this.maxHistory);
       }
 
       return {
         role: 'axiom',
-        text: assistantMessage.content || '',
-        data: { finishReason: choice.finish_reason }
+        text: content,
+        data: { finishReason: choice.finish_reason, toolRounds: rounds }
       };
-
-    } catch (e) {
-      console.error('Chat request failed:', e);
-      throw e;
     }
   }
 
@@ -124,88 +155,6 @@ class InferenceClient {
     }
     const choice = response.choices?.[0];
     return choice?.message?.content || '';
-  }
-
-  async handleToolCalls(toolCalls) {
-    const results = [];
-
-    for (const toolCall of toolCalls) {
-      const { id, function: { name, arguments: argsJson } } = toolCall;
-      
-      let result;
-      try {
-        const args = JSON.parse(argsJson);
-        
-        switch (name) {
-          case 'save_note':
-            result = this.settings.addNote(args.text);
-            break;
-            
-          case 'find_notes':
-            result = this.settings.findNotes(args.query);
-            break;
-            
-          case 'set_timer':
-            result = this.settings.addTimer(args.name, args.durationMs);
-            break;
-            
-          case 'get_briefing':
-            // Would call command dispatcher's briefing handler
-            result = { status: 'ok' };
-            break;
-            
-          case 'calculate':
-            // Safe calculation
-            try {
-              const calcResult = new Function(`return (${args.expression})`)();
-              result = { result: calcResult };
-            } catch (e) {
-              result = { error: e.message };
-            }
-            break;
-            
-          default:
-            result = { error: `Unknown tool: ${name}` };
-        }
-        
-        results.push({
-          tool_call_id: id,
-          role: 'tool',
-          content: JSON.stringify(result)
-        });
-        
-      } catch (e) {
-        results.push({
-          tool_call_id: id,
-          role: 'tool',
-          content: JSON.stringify({ error: e.message })
-        });
-      }
-    }
-
-    // Send tool results back to model
-    this.history.push(...results);
-    
-    const followUpResponse = await this.fetchJSON(
-      `${this.baseUrl}/chat/completions`,
-      'POST',
-      {
-        model: this.model,
-        messages: this.history,
-        max_tokens: 2048
-      }
-    );
-
-    const finalMessage = followUpResponse.choices?.[0]?.message;
-    if (finalMessage) {
-      this.history.push(finalMessage);
-    }
-
-    return {
-      role: 'axiom',
-      text: finalMessage?.content || 'Tool execution completed.',
-      data: { toolCalls: results }
-    };
   }
 
   fetchJSON(url, method = 'GET', body = null) {

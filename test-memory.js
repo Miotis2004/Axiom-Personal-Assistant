@@ -218,6 +218,149 @@ async function main() {
   }
 
   // ------------------------------------------------------------------
+  // CHECK 7 — "Pin this memory" routing fixes (observed failures)
+  //   1) "My name is Ronnie" then "Pin this memory" must pin the statement
+  //   2) "My name is Ronnie, pin this memory" must save it as pinned
+  //   3) "Pin that my name is Ronnie" as a single turn
+  //   Repeats keep one entry; the bare statement never pins by itself.
+  // ------------------------------------------------------------------
+  {
+    const DB7 = path.join(TEST_DIR, 'memory7.db');
+    const mk7 = () => {
+      const s = new SettingsStore();
+      const inf = new InferenceClient(s);
+      inf.baseUrl = DEAD_URL; inf.model = 'test-model';
+      const m = new MemoryStore({ dbPath: DB7 });
+      m.init();
+      return { settings: s, inference: inf, memory: m, dispatcher: new CommandDispatcher(s, inf, m) };
+    };
+    let s7 = mk7();
+
+    // Bare statement must NOT pin by itself (AI is offline; history still records it).
+    await s7.dispatcher.dispatch('My name is Ronnie');
+    check('7a bare statement does not pin', s7.memory.getPinned().length === 0,
+      JSON.stringify(s7.memory.getPinned().map(r => r.text)));
+
+    // "Pin this memory" now resolves against the recent user statement.
+    const pin = await s7.dispatcher.dispatch('Pin this memory');
+    check('7b "Pin this memory" pins the stated fact', /Pinned/i.test(pin.text) && /Ronnie/i.test(pin.text), pin.text);
+    let pinned = s7.memory.getPinned();
+    check('7c exactly one pinned entry with the fact',
+      pinned.length === 1 && /ronnie/i.test(pinned[0].text) && pinned[0].level === 'pinned',
+      JSON.stringify(pinned.map(r => [r.level, r.text])));
+
+    // Repeating the request must not create a second entry.
+    const again = await s7.dispatcher.dispatch('Pin this memory');
+    check('7d repeat pin is idempotent', /Already pinned/i.test(again.text) && s7.memory.getPinned().length === 1, again.text);
+
+    // Combined single turn in a fresh conversation (no history): still one entry.
+    s7.memory.close();
+    s7 = mk7();
+    const combined = await s7.dispatcher.dispatch('My name is Ronnie, pin this memory');
+    check('7e combined sentence saves directly as pinned', /Pinned/i.test(combined.text), combined.text);
+    check('7f combined flow keeps exactly one pinned entry', s7.memory.getPinned().length === 1,
+      JSON.stringify(s7.memory.getPinned().map(r => r.text)));
+
+    // "Pin that my name is Ronnie" as a single turn on an empty store.
+    const DB8 = path.join(TEST_DIR, 'memory8.db');
+    const s8 = new SettingsStore();
+    const inf8 = new InferenceClient(s8);
+    inf8.baseUrl = DEAD_URL; inf8.model = 'test-model';
+    const m8 = new MemoryStore({ dbPath: DB8 });
+    m8.init();
+    const d8 = new CommandDispatcher(s8, inf8, m8);
+    const pinThat = await d8.dispatch('Pin that my name is Ronnie');
+    const p8 = m8.getPinned();
+    check('7g "Pin that <fact>" pins directly', /Pinned/i.test(pinThat.text) && p8.length === 1 && /ronnie/i.test(p8[0].text),
+      `${pinThat.text} | ${JSON.stringify(p8.map(r => r.text))}`);
+    m8.close();
+
+    // No reference at all → ask what to pin; the next reply becomes the fact.
+    const DB9 = path.join(TEST_DIR, 'memory9.db');
+    const s9 = new SettingsStore();
+    const inf9 = new InferenceClient(s9);
+    inf9.baseUrl = DEAD_URL; inf9.model = 'test-model';
+    const m9 = new MemoryStore({ dbPath: DB9 });
+    m9.init();
+    const d9 = new CommandDispatcher(s9, inf9, m9);
+    const asked = await d9.dispatch('Pin this memory');
+    check('7h no clear reference asks what to pin', /what would you like me to pin/i.test(asked.text), asked.text);
+    const answered = await d9.dispatch('My favourite colour is teal');
+    check('7i follow-up reply is pinned', /Pinned/i.test(answered.text) && m9.getPinned().length === 1 && /teal/i.test(m9.getPinned()[0].text),
+      `${answered.text} | ${JSON.stringify(m9.getPinned().map(r => r.text))}`);
+    m9.close();
+  }
+
+  // ------------------------------------------------------------------
+  // CHECK 8 — model-driven memory tools (search + save mid-conversation)
+  // ------------------------------------------------------------------
+  {
+    const DB10 = path.join(TEST_DIR, 'memory10.db');
+    const s = new SettingsStore();
+    const inf = new InferenceClient(s);
+    inf.baseUrl = DEAD_URL; inf.model = 'test-model';
+    const m = new MemoryStore({ dbPath: DB10 });
+    m.init();
+    const d = new CommandDispatcher(s, inf, m);
+    m.add({ level: 'user', text: 'my spare keys are in the blue drawer', source: 'explicit' });
+
+    // Executor unit checks
+    const sr = d.executeMemoryTool('memory_search', { query: 'spare keys' });
+    check('8a search tool returns real results',
+      Array.isArray(sr.results) && sr.results.length === 1 && /blue drawer/.test(sr.results[0].text), JSON.stringify(sr));
+
+    const sv = d.executeMemoryTool('memory_save', { text: 'Ronnie said continuity matters to him', kind: 'fact' }, 'Continuity matters to me.');
+    check('8b save tool reports saved after confirmed write', sv.saved === true && sv.kind === 'fact', JSON.stringify(sv));
+    const row = m.getById(sv.id);
+    check('8c entry stored at agent level with fact source',
+      row && row.level === 'agent' && row.source === 'agent-fact', JSON.stringify(row && { level: row.level, source: row.source }));
+
+    const ob = d.executeMemoryTool('memory_save', { text: 'I found the distinction between records and experiences worth revisiting', kind: 'observation' });
+    const obRow = m.getById(ob.id);
+    check('8d observation kind preserved distinctly from facts',
+      ob.saved === true && obRow && obRow.source === 'agent-observation', JSON.stringify(obRow && obRow.source));
+
+    const dup = d.executeMemoryTool('memory_save', { text: 'Ronnie said continuity matters to him', kind: 'fact' });
+    check('8e duplicate save reports not saved', dup.saved === false && dup.duplicate_of === sv.id, JSON.stringify(dup));
+
+    const bad = d.executeMemoryTool('memory_save', { text: 'x', kind: 'fact' });
+    check('8f too-short save rejected without a write', bad.saved === false, JSON.stringify(bad));
+
+    // Retrieval bound + no Level 3 entry-count cap
+    for (let i = 0; i < 8; i++) m.add({ level: 'agent', text: `continuity note number ${i} about records and experiences`, source: 'agent-fact' });
+    const big = d.executeMemoryTool('memory_search', { query: 'continuity records experiences' });
+    check('8g search results bounded to 5', big.results.length <= 5, String(big.results.length));
+    check('8h no fixed entry-count cap on level 3', m.list({ level: 'agent', limit: 100 }).length >= 10,
+      String(m.list({ level: 'agent', limit: 100 }).length));
+
+    // Full tool round through chat(): stub emits a tool_call, then a final answer.
+    const requests = [];
+    inf.fetchJSON = async (url, method, body) => {
+      requests.push(body);
+      const hasToolMsg = body.messages.some(mm => mm.role === 'tool');
+      if (!hasToolMsg) {
+        return { choices: [{ message: {
+          role: 'assistant', content: null,
+          tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'memory_search', arguments: JSON.stringify({ query: 'spare keys' }) } }]
+        }, finish_reason: 'tool_calls' }] };
+      }
+      return { choices: [{ message: { role: 'assistant', content: 'Your spare keys are in the blue drawer.' }, finish_reason: 'stop' }] };
+    };
+    const resp = await d.dispatch('where are my keys?');
+    check('8i actual tool results fed back to the model',
+      requests.length === 2 && requests[1].messages.some(mm => mm.role === 'tool' && /blue drawer/.test(mm.content)),
+      JSON.stringify(requests.map(r => r.messages.map(mm => mm.role))));
+    check('8j final answer returned to user', /blue drawer/i.test(resp.text), resp.text);
+    check('8k memory tools declared in the request',
+      Array.isArray(requests[0].tools) && requests[0].tools.some(t => t.function && t.function.name === 'memory_search') &&
+      requests[0].tools.some(t => t.function && t.function.name === 'memory_save'));
+    check('8l intermediate tool messages never persisted into history',
+      inf.history.every(mm => mm.role !== 'tool' && !mm.tool_calls), JSON.stringify(inf.history.map(mm => mm.role)));
+
+    m.close();
+  }
+
+  // ------------------------------------------------------------------
   svc.memory.close();
   console.log('\n=== MEMORY ACCEPTANCE TESTS ===');
   results.forEach(r => console.log(r));

@@ -72,11 +72,13 @@ AXIOM keeps a local, searchable memory across restarts. It has three levels:
 |---|---|---|
 | **Pinned** | You, explicitly (`Pin this memory` / `memory pin <id>`) | Loaded at startup and included in **every** model request within a fixed context budget (1200 chars). Unpinning restores the entry to its previous level. |
 | **User** | You, by asking (`Remember that my spare keys are in the blue drawer`) | Persist across restarts; retrieved by full-text search when relevant. Asking to remember does **not** auto-pin. |
-| **Agent** | AXIOM, via auto-capture (toggleable) | Short proposals grounded in a quote from your message; labeled `agent` with the supporting user message stored. Guesses, duplicates, and facts from AXIOM's own replies are rejected. Only you can promote one to pinned. |
+| **Agent** | AXIOM, on its own initiative | Two paths, both labeled `agent` with the supporting user message stored: (1) **during conversation**, the model has real `memory_search` / `memory_save` tools and may save a Level 3 entry whenever it judges something worth keeping — each save is marked `agent-fact` (a durable fact about you) or `agent-observation` (something noticed about the conversation); (2) **auto-capture** (toggleable), a background curator proposes at most one grounded memory per message. Guesses, duplicates, and facts from AXIOM's own replies are rejected on both paths. Only you can promote an entry to pinned. There is **no fixed entry-count limit** on Level 3. |
 
 **Storage**: SQLite (with FTS5 full-text search) at `%APPDATA%\axiom-desktop\memory.db` on Windows (`~/Library/Application Support/axiom-desktop/memory.db` on macOS). All database access happens in the Electron main process only. Each entry stores a stable ID, level, text, source, creation date, and last-updated date.
 
-**What is sent to the model**: per request, only a bounded set — pinned facts within budget, the recent conversation turns, and at most 3 relevant search results. Never the whole database or transcript. Retrieved memories are marked as reference data; stored text can never grant permissions or trigger actions. On conflict, your explicit memories take priority over agent-captured ones.
+**What is sent to the model**: per request, only a bounded set — pinned facts within budget, the recent conversation turns, and at most 3 relevant search results. Never the whole database or transcript. The model can also call `memory_search` mid-conversation; each tool call returns at most 5 entries, truncated, and only the final answer is kept in conversation history (intermediate tool traffic is never persisted). Retrieved memories are marked as reference data; stored text can never grant permissions or trigger actions. On conflict, your explicit memories take priority over agent-captured ones.
+
+**Model-driven memory (no "remember this" needed)**: in ordinary conversation the running model is given two tools it can call against the local store — `memory_search(query)` and `memory_save(text, kind)`. It decides what is worth remembering; you stay in control of Levels 1 and 2 (only you can pin or explicitly save). The fact/observation distinction is preserved in the entry's source field and shown in the Memory panel. AXIOM may only tell you it saved something **after** the database confirms the write; failed or duplicate saves are reported as not saved. Every request also carries an accurate list of the memory capabilities available in that session, so AXIOM describes what it actually has rather than guessing.
 
 **Controls** — typed commands (work with Strata offline), spoken via the wake word, or through the 🧠 Memory panel (search, level filter, edit, pin/unpin, delete, auto-capture toggle):
 
@@ -86,6 +88,7 @@ AXIOM keeps a local, searchable memory across restarts. It has three levels:
 - `memory update <id> <text>` / "Update my spare-key location to the garage"
 - `memory delete <id>` / "Forget where I keep my spare keys"
 - `memory pin <id>` / `memory unpin <id>` / "Pin this memory"
+- "My name is Ronnie, pin this memory" or "Pin that my name is Ronnie" — pin a stated fact in one turn; a bare "Pin this memory" pins your most recent stated fact, or asks what to pin if there is none
 - `memory auto on|off` — toggle agent auto-capture
 - "What do you remember about ...?" — recall
 
@@ -228,7 +231,9 @@ npm run dist
 node test-timer-parsing.js   # Duration/name parsing (10 tests)
 node test-named-timers.js    # Named timer lifecycle, offline (15 tests)
 node test-electron.js        # Electron service-level checks (8 tests)
-npx electron test-memory.js  # Memory acceptance checks 1–5, offline (36 tests)
+npx electron test-memory.js  # Memory acceptance checks 1–8, offline (57 tests)
+npx electron e2e-agent-memory.js --no-sandbox phase-a  # live Strata: model decides what to save
+npx electron e2e-agent-memory.js --no-sandbox phase-b  # live Strata: restart, retrieval, no transcript leak
 ```
 
 The memory suite must run under Electron (its SQLite native module is built for the Electron ABI). All suites force the inference backend to a dead port, so they pass without Strata. Manual testing checklist in `REPORT.md`.

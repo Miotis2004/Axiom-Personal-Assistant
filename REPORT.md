@@ -455,3 +455,91 @@ Regression suites: `test-timer-parsing.js` 10/10, `test-named-timers.js` 15/15, 
 ## Status
 
 Feature complete at the service and IPC level; automated acceptance 36/36; pending user spot-checks of the Memory drawer UI and live voice input.
+
+
+---
+
+# Pin Routing Fix — Verification Report
+
+## Observed failures (user-reported)
+
+1. "My name is Ronnie" → "Pin this memory" replied *"There are no memories to pin yet"* — a bare statement never became a memory, so there was nothing to pin.
+2. "My name is Ronnie, pin this memory" was routed to the chat model, which said it could not remember across sessions.
+
+## Fix
+
+- **"Pin this memory"** now resolves its referent in order: (a) a memory written in the last 5 minutes (e.g. right after "Remember that …"); (b) the most recent user statement in the conversation that clearly supplies a fact (declarative, not a question/command/greeting) — history keeps user turns even when Strata is offline; (c) if there is no clear reference, AXIOM asks *"What would you like me to pin?"* and pins the next reply.
+- **"<fact>, pin this memory"** (with or without the comma) extracts the fact and saves it directly at level pinned.
+- **"Pin that my name is Ronnie"** is recognized as a single-turn pin ("pin that memory" still means pin-the-latest).
+- Pinning reuses an existing entry with the same normalized text instead of duplicating (new `MemoryStore.findByText`); repeats report "Already pinned" and the entry count stays at one.
+- Bare "My name is Ronnie" still never pins by itself — it is an ordinary conversation turn.
+- Confirmations are emitted only after the SQLite write succeeds.
+
+## Results
+
+- `npx electron test-memory.js`: **45/45 pass** (new checks 7a–7i cover both reported flows, "Pin that …", idempotence, ask-then-pin, and no-auto-pin). Regressions: timer parsing 10/10, named timers 15/15, Electron checks 8/8.
+- **Real Strata end-to-end** (`e2e-memory-pin.js`, actual app database at `%APPDATA%\axiom-desktop\memory.db`, model qwen4-35b-a3b-ud-q4_k_xl):
+  - "My name is Ronnie" → conversational reply, 0 pinned entries.
+  - "Pin this memory" → `Pinned: "My name is Ronnie"`.
+  - Close/reopen the database (restart simulation) → entry present at level pinned; repeating "My name is Ronnie, pin this memory" → "Already pinned (memory #1)", count stays 1.
+  - Fresh conversation, "What's my name?" → model answered **"Your name is Ronnie."** using the pinned entry.
+- **Full quit and restart of the app**: the app was quit and relaunched; an env-gated verification hook (`AXIOM_VERIFY_MEMORY=1`) opened the Memory drawer in the real renderer and captured its state: 1 entry, 1 pinned badge, text "My name is Ronnie", source pinned-by-request (see `verify-memory-result.json` and screenshot `verify-memory-drawer.png`).
+
+## Method disclosure
+
+- The end-to-end flow used real Strata HTTP calls but was driven by a script, not the microphone; wake-word audio recognition of these phrases is unverified (same `dispatch()` path as typed input).
+- The drawer verification exercised the real app window (real React renderer + IPC), driven programmatically and captured with an internal screenshot; a human click-through remains possible for the user.
+
+---
+
+# Model-Driven Memory Tools — Verification Report
+
+## Scope
+
+Connect the three-level memory store to the running desktop model so Qwen can search memory and save Level 3 entries during ordinary conversation, without waiting for "remember this". Levels 1 (pinned) and 2 (user-requested) remain under user control.
+
+## What was broken
+
+The dispatcher called `inference.chat(message, [], ...)` with an empty tools array, so the model never saw any memory capability — matching the live observation that AXIOM "could not see a memory tool or write to the store". The client had partial tool scaffolding (`handleToolCalls`) but no memory tools, no result feedback loop, and intermediate tool traffic would have been persisted into history.
+
+## What changed
+
+- **`electron/services/inference-client.js`** — `chat()` rewritten as a bounded tool loop (max 3 rounds): tool definitions are sent with `tool_choice: 'auto'`; when the model emits `tool_calls`, an injected `executeTool` callback runs them for real, the ACTUAL results are fed back as `role: 'tool'` messages, and the loop continues until a final answer. Only the final assistant reply is persisted into history; intermediate tool traffic and the per-request system context are never stored, so old tool results cannot linger as cached copies after a delete/forget. The obsolete note/timer `handleToolCalls` (no desktop callers) was removed.
+- **`electron/services/command-dispatcher.js`** —
+  - Two tool specs: `memory_search {query}` and `memory_save {text, kind: fact|observation}`, passed to every AI-fallback request when the store is available.
+  - `executeMemoryTool()` executes against SQLite: search returns at most 5 entries, each truncated to 300 chars (bounded retrieval); save writes at level `agent` with source `agent-fact` or `agent-observation` (the fact/observation distinction is preserved and shown in the drawer), stores the triggering user message as reference, rejects duplicates (reports `saved:false, duplicate_of:<id>`) and out-of-range text, and only reports `saved:true` after the database row exists. **No entry-count cap on Level 3.**
+  - `buildMemoryContext()` now always includes an accurate capabilities block (what tools exist this session, that the model can never pin/unpin), so the model describes its real memory abilities instead of guessing.
+- **Tests** — `test-memory.js` gained CHECK 8 (12 checks): real search results, confirmed-write saves, fact vs observation sources, duplicate/short-text rejection without a write, search bounded to 5, no L3 count cap, full stubbed tool round (results fed back, tools declared, final answer returned, no tool messages persisted).
+
+## Live verification against Strata (real model, `qwen4-35b-a3b-ud-q4_k_xl`)
+
+Script: `e2e-agent-memory.js` (two separate processes = true quit/restart semantics; fresh database for phase A; every HTTP request body captured).
+
+**Phase A — new topic, no "remember this".** Message: *"Here's a new thought for today: I've been thinking about how a record of something and actually living through it are two different things. Honestly, continuity matters to me — it matters that you remember what we talked about."*
+
+Observed (captured request bodies, `phase-a-requests.json`):
+
+- The model emitted real tool calls, in order: `memory_search {"query":"continuity memory remembering conversations"}` → `memory_save {"text":"User values continuity across conversations — …","kind":"fact"}` → `memory_save {"text":"Recurring theme: user is reflecting on memory, continuity, and whether a record differs from lived experience.","kind":"observation"}` (2 tool rounds).
+- Two Level 3 entries were written and are distinguishable: #1 source `agent-fact` ("User values continuity across conversations…") and #2 source `agent-observation` ("Recurring theme: …"), both with the triggering user message stored as reference.
+- AXIOM's final reply said "I saved a note that continuity matters to you…" — only after the database writes had succeeded (the tool results confirming `saved:true` were fed back before it spoke).
+
+**Phase B — restart + fresh conversation.** New process, empty history, same database. Message: *"What did I tell you earlier about continuity and about records versus experiences?"* (phrased to bypass the built-in "do you remember …" recall command, so retrieval had to go through the model).
+
+Observed (`phase-b-requests.json`):
+
+- The model called `memory_search` twice ("continuity records versus experience", "memory lived experience record"); the actual stored entries were fed back and its answer accurately paraphrased both (#1 and #2), including honestly noting they are summarized notes rather than verbatim transcripts.
+- **Old transcript not loaded**: the distinctive phase-A phrase "living through it are two different things" appears in no phase-B request; message roles were exactly `system, user, assistant, tool, tool` — only the new follow-up was sent.
+- (First phase-B attempt accidentally matched the built-in NL recall command and answered with 0 model requests — retrieval still came from the database. The rephrased run above is the authoritative model-path verification.)
+
+**Real app drawer after restart** (`AXIOM_VERIFY_MEMORY=1`, `verify-memory-result.json` + screenshot): the Memory panel showed all three levels — agent #3 `agent-fact` and agent #2 `agent-observation` (each with the original user-message quote and Edit / Pin this memory / Delete actions) plus pinned #1 "My name is Ronnie". The two agent entries in the real store are the genuine model-written entries from the phase-A run, imported into `%APPDATA%\axiom-desktop\memory.db`; the user can edit or delete them in the drawer.
+
+## Test results
+
+- `npx electron test-memory.js` — **57/57 pass** (45 previous + 12 new tool checks), inference forced to a dead port.
+- Regressions: `test-timer-parsing.js` 10/10, `test-named-timers.js` 15/15, `test-electron.js` 8/8.
+
+## Method disclosure
+
+- Phase A/B used real Strata HTTP calls and the real model deciding on its own what to save, but were driven by scripts (`e2e-agent-memory.js`), not the microphone; the dispatcher path is identical to typed input, and wake-word audio of these phrases is unverified.
+- The tool-calling behavior depends on the server/model honoring OpenAI-style function calling; it worked with the currently configured Strata model on this machine. If a future model ignores `tools`, the memory context block and typed commands still work.
+- Auto-capture (the background curator) remains a separate, toggle-gated feature and was left OFF; the model-driven tool path above is not gated by that toggle, per the requirement that AXIOM decide what is worth remembering on its own. Level 3 entries remain fully searchable, inspectable, editable and deletable in the Memory drawer.

@@ -104,6 +104,13 @@ class MemoryStore {
     return this.getById(info.lastInsertRowid);
   }
 
+  /** Exact (normalized) text lookup, for pin-by-statement dedupe. */
+  findByText(text) {
+    const clean = String(text || '').trim();
+    if (!clean) return null;
+    return this._findByNormalizedText(clean);
+  }
+
   update(id, text) {
     const clean = String(text || '').trim();
     if (!clean) throw new Error('Memory text is empty');
