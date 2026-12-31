@@ -254,3 +254,204 @@ The AXIOM Electron desktop version is **functionally complete** for core feature
 **Runtime Status**: Electron app launches and responds to commands  
 
 The browser version remains fully functional as a fallback. Users can choose between implementations based on their needs.
+
+---
+
+# Named Timers Extension — Verification Report
+
+## Scope
+
+Extended named timers in the AXIOM Electron app: duration-only phrases, hyphenated
+durations, names via "called", remaining-time queries, cancel by name, and
+sole/ambiguous cancel flows — all routed through the existing desktop timer service
+(`SettingsStore` → `timers.json`). Explicit typed commands work with Strata offline.
+Browser version untouched. No changes pushed; no GitHub Actions invoked.
+
+## What changed
+
+- `electron/services/command-dispatcher.js`
+  - `parseDuration()` / `extractTimerName()` made hyphen-aware ("30-second" = 30s, not 30 min); browser-version semantics reused
+  - Natural-language creation rewritten: "Start a 30-second timer", "Start a timer for 30 seconds", "Start a 2-minute timer called Tea Break", "Set a timer called X for N", plus all prior forms
+  - New `tryNaturalLanguageQuery()`: "How much time is left on X?" reads the actual remaining time from the timer service
+  - `handleCancel()` rewritten: accepts ID (legacy), name ("Cancel Tea Break"), or nothing — no-name cancels the sole active timer; with several active it sets `pendingCancel` and asks which one; the next bare reply is matched as a name
+  - `cancelByName()` verifies deletion against the service before returning a confirmation; ambiguous name matches also enter the ask-which flow
+  - `createTimer()` guards the service result, so creation is confirmed only after the timer service succeeds
+  - `help` text updated for cancel-by-name and time-left queries
+- `test-named-timers.js` (new) — 15-test suite, runs fully offline
+- `test-electron.js` — one stale assertion updated ("Timer set" → "started")
+- `build/icon.png` — replaced invalid placeholder with a valid 32×32 PNG (tray icon error is gone)
+
+## Test results (`node test-named-timers.js`, Strata forced offline: 15/15 pass)
+
+```
+PASS  precondition: inference backend unreachable (simulated offline)
+PASS  parseDuration: "30-second" -> 30000ms (not 30 minutes)
+PASS  parseDuration: "2-minute" -> 120000ms
+PASS  "Start a 30-second timer" -> exactly 30s, name "timer"
+PASS  "Start a timer for 30 seconds" -> exactly 30s
+PASS  "Start a 2-minute timer called Tea Break" -> name "Tea Break", 2 min
+PASS  "How much time is left on Tea Break?" -> actual remaining time
+PASS  query for unknown name handled gracefully
+PASS  "Cancel Tea Break" -> cancels by name, no ID needed
+PASS  "Cancel the timer" with one active -> cancels it
+PASS  "Cancel the timer" with two active -> asks which, accepts name reply
+PASS  explicit "timer 30 seconds waiting" works offline
+PASS  explicit "timer 30s Waiting" works offline, preserves capitalization
+PASS  30s-style timer fires exactly once at expiry (simulated loop)
+PASS  cancelled timer produces no alert
+```
+
+Regression: `test-electron.js` 8/8 pass, `test-timer-parsing.js` 10/10 pass.
+Ambiguous-cancel test explicitly proves: with "Tea Break" + "Coffee" active,
+"Cancel the timer" cancels nothing, lists both, then replying "Coffee" cancels only
+Coffee. The fires-once / no-alert-on-cancel tests replicate the exact
+`startTimerLoop` tick logic from `electron/main.js` (fired flag, delete-before-expiry)
+against the real `SettingsStore`, with fast-forwarded durations (2s/3s instead of
+waiting 30s/2min).
+
+Offline note: Strata was actually **running** on this machine during development
+(`http://127.0.0.1:47831/v1` reachable). To test the required offline behavior the
+suite points the inference client at a dead port (`http://127.0.0.1:9/v1`) and
+asserts every natural-language form is handled locally without any AI fallback.
+
+## Method disclosure — what was typed, simulated, or spoken
+
+| Check | Method |
+|---|---|
+| All 15 named-timer checks, both regression suites | **Simulated**: automated Node tests against the real dispatcher + timer store (no GUI, no audio) |
+| 30s timer expires exactly once / cancelled timer no alert | **Simulated**: main.js tick logic replayed against the real store with shortened durations — not observed in the live window |
+| Explicit commands with Strata offline | **Simulated**: dead-port inference URL; no network AI possible in those runs |
+| Electron app boots with new dispatcher | **Verified**: `npx electron .` launched, 4 processes running, no errors in log (tray icon error fixed) |
+| Microphone | **Checked presence only**: "Microphone (Logitech BRIO)" present, status OK. No check was **spoken** — I cannot drive the GUI, the mic, or TTS myself |
+
+Not verified by me (needs a human at the keyboard): hearing the Kokoro expiry
+announcement in the window, clicking the mic button and speaking a timer command,
+and watching the in-window transcript for the live 30-second expiry. The manual
+steps in the checklist above (adapted: e.g. type `Start a 30-second timer`, wait,
+then `Cancel the timer` with two timers active) cover them.
+
+## Status
+
+- Work is local only: nothing committed or pushed, no GitHub Actions run.
+- Browser version (localhost:8123) untouched and still functional.
+
+---
+
+# UI Fixes — Pulse Concentricity & Listening Focus
+
+## Fix 1: Concentric pulse ring
+
+**Root cause**: `.ring-pulse` (inner SVG circle) is animated with CSS
+`transform: scale()` / `rotate()`. SVG elements default to
+`transform-origin: 0 0` relative to the viewBox, so at the pulse peak the
+inner ring scaled away from the top-left corner instead of its own center —
+the visible off-center drift in the screenshots.
+
+**Fix** (`src/styles/axiom.css`):
+
+```css
+.ring-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  will-change: transform, opacity;
+}
+```
+
+Transforms now anchor to the circle's own bounding box, so the inner ring
+expands and contracts around the exact center of the static outer ring.
+The circles are positioned purely by `cx`/`cy` — there is no positioning
+transform to conflict with the animation. The fix also repairs the
+`processing` state's spin animation (same origin problem).
+
+**Verification — multiple window sizes**: built `ring-preview.html`, a
+standalone page using the exact ring markup and the fixed CSS, with the
+waiting-state pulse frozen at the 0% baseline, 25% midpoint, and 50% peak
+(`scale(1.05)`) via negative `animation-delay` + paused play-state. Rendered
+in the live preview browser at desktop (1280px), tablet (980px) and a
+narrow layout; the design audit reported 0 overflow/clipping issues, and
+the captured frames show the inner ring centered with a uniform gap to the
+outer ring at every frame. Screenshot at tablet size confirms baseline,
+midpoint and peak all concentric. The transform is inside the SVG viewBox,
+so concentricity is resolution-independent.
+
+## Fix 2: Listening mode hides inline previews
+
+**Changes** (`src/App.jsx`, `src/styles/axiom.css`):
+
+- While `voice.listening` is on, the inline `Captions` block (current
+  utterance + latest-reply preview) is not rendered; the console centers on
+  the ring and its state labels (`console-main--focus` →
+  `justify-content: center`).
+- The transcript keeps recording every message (user, AXIOM, system,
+  timer alerts) regardless of listening state — the messages array is
+  independent of the inline preview.
+- A compact timer-alert strip (⏰ …) still shows in listening mode so timer
+  events stay visible without the full reply preview; clicking it opens the
+  transcript.
+- Errors (`error-banner`, voice errors), the header voice controls
+  (voice select, Preview Voice, listening toggle, Mute, Stop Speaking) and
+  the 📜 Transcript button remain rendered/accessible.
+- Restores automatically: disabling listening re-renders `Captions` with
+  the latest reply still held in state, so typed replies are visible again.
+- Transcript voice command widened: now matches "show me the transcript",
+  "hide transcript", "show the conversation transcript", and
+  "Axiom, show me the conversation transcript" (the voice pipeline strips
+  the wake word before this handler; the optional `axiom,` prefix also
+  covers typing it). Regex verified against 8 phrase variants — all match,
+  and unrelated phrases ("briefing", "start a 30-second timer") do not.
+
+## Method disclosure
+
+| Check | Method |
+|---|---|
+| Pulse concentricity at baseline/midpoint/peak, multiple viewports | **Simulated/visual**: frozen animation frames of the exact ring markup + fixed CSS in the live preview browser; screenshots inspected |
+| Listening-mode layout, transcript recording, voice command | **Partially verified**: build compiles, transcript-command regex unit-tested (8/8), Electron app relaunched cleanly (4 processes, no errors). The live spoken briefing → clear console → open transcript flow needs a human with mic/audio — not performed by me |
+| Regressions | `test-named-timers.js` 15/15, `test-electron.js` 8/8 pass after the changes |
+
+**Manual check for you**: enable listening, say "Axiom, briefing" — the
+console should show only the ring, labels, (and a timer strip if a timer
+fires); then click 📜 transcript or say "Axiom, show me the conversation
+transcript" — the briefing exchange should be in the drawer. Disable
+listening and the inline reply preview returns.
+
+- Work is local only: nothing committed or pushed, no GitHub Actions run.
+
+---
+
+# Three-Level Persistent Memory — Verification Report
+
+## Scope
+
+Built local persistent memory into the AXIOM Electron desktop app: SQLite (better-sqlite3, FTS5 full-text search) in the app data directory, three memory levels (pinned / user / agent), typed + natural-language memory commands that work with Strata offline, a bounded per-request prompt context, agent auto-capture with grounding validation, and a Memory drawer UI (search, level filter, edit, pin/unpin, delete, auto-capture toggle). The browser version at localhost:8123 was not touched.
+
+## What changed
+
+- **`electron/services/memory-store.js`** (new): SQLite store at `%APPDATA%\axiom-desktop\memory.db` (WAL). Tables: `memories` (id, level, text, source, user_message_ref, prev_level, created_at, updated_at) + `meta` (auto-capture setting) + FTS5 `memories_fts` with sync triggers. Pin remembers the previous level so unpin restores it. Dedupe on normalized text. Pinned-facts cache invalidated on every write (so forgetting removes cached copies).
+- **`electron/services/command-dispatcher.js`**: `memory` / `memories` commands (list, search, add, update, delete, pin, unpin, auto on/off/status); NL patterns for "Remember that ...", "What do you remember about ...?", "Update X to Y", "Forget ...", "Pin/Unpin this memory" with a numbered disambiguation flow for multi-match update/forget; `buildMemoryContext` (pinned facts within a 1200-char budget + up to 3 relevant FTS results, user level ordered before agent, wrapped as reference data that cannot grant permissions); `tryAutoCapture` (model proposes one memory + evidence quote; quote validated against the user's message; guesses/hedged text and duplicates rejected; stored at level `agent` only when the toggle is on). Confirmations are emitted only after the DB write succeeds.
+- **`electron/services/inference-client.js`**: `chat()` accepts an optional per-request `systemContext` that is sent with the request but never stored in history (no stale cached copies after forgetting); new one-shot `complete()` used by auto-capture without touching history.
+- **`electron/main.js` + `preload.js`**: memory store init at startup; 9 IPC handlers (list/search/add/update/delete/pin/unpin/get-auto/set-auto); DB access stays in the main process; `window.electronAPI.memory.*` exposed to the renderer.
+- **UI**: new `src/components/MemoryDrawer.jsx` (🧠 memory header button), search-as-you-type, level filters, auto-capture toggle, inline edit, pin/unpin, delete with success/error status. Styles appended to `axiom.css`. Transcript and memory are independent.
+- **Packaging**: `better-sqlite3@9.6.0` dependency (Electron-ABI prebuild; `asarUnpack: **/*.node` added).
+
+## Acceptance check results (`npx electron test-memory.js` — 36/36 pass, inference forced to a dead port)
+
+| # | Check | Result |
+|---|---|---|
+| 1 | Pin "I prefer short replies.", restart, verify it appears in the first model request (captured request body contains the pinned fact as a system message; system context is not persisted into history) | **PASS** (1a–1d) |
+| 2 | "Remember that my spare keys are in the blue drawer" saved as user level (not auto-pinned); survives restart; "What do you remember about my spare keys?" returns it; an unrelated request's context omits it | **PASS** (2a–2d) |
+| 3 | Auto-capture ON → grounded agent entry saved, labeled (source + user-message reference), searchable; ungrounded evidence quote rejected; auto-capture OFF → no new agent entries | **PASS** (3a–3f) |
+| 4 | "Update my spare-key location to the garage" → new conversation retrieves the updated location, not the old one; pin→forget removes it from search and from built context (cache invalidated); no context copies linger in history; ambiguous "Forget spare" asks which, and a numbered reply resolves it | **PASS** (4a–4j) |
+| 5 | Strata disconnected (dead port, no stubs): `memory list/search/add/update/delete/pin/unpin/auto` and NL remember/forget all work; no "couldn't reach the AI backend" errors | **PASS** |
+| 6 | Pin/unpin restores the previous level (agent → pinned → agent) | **PASS** (6a–6b) |
+
+Regression suites: `test-timer-parsing.js` 10/10, `test-named-timers.js` 15/15, `test-electron.js` 8/8. Webpack production build compiles; the app was relaunched and creates `memory.db` in the app data directory on boot.
+
+## Method disclosure
+
+- **Service-level, offline**: all 36 memory checks ran headless under Electron with the inference backend pointed at a dead port; model behavior in checks 1 and 3 was verified with stubbed HTTP responses that capture the exact request bodies. These are real database writes/reads, not simulations.
+- **Typed vs spoken**: memory commands were exercised as typed text through the same `dispatch()` path that spoken (wake-word) input uses — the voice hook forwards recognized speech verbatim to `dispatchCommand`. No live microphone test was performed by the assistant; spoken end-to-end verification (say "Axiom, remember that ...") remains for the user.
+- **Unverified / user action required**: the Memory drawer's visual appearance and click interactions in the running window, live voice capture of memory phrases, and real Strata-driven auto-capture quality (the acceptance flow was verified with a stubbed model). The user should: open 🧠 memory, try search/filter/edit/pin/delete, and optionally speak a "Remember that ..." command.
+
+## Status
+
+Feature complete at the service and IPC level; automated acceptance 36/36; pending user spot-checks of the Memory drawer UI and live voice input.

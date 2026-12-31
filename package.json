@@ -23,6 +23,9 @@
       "node_modules/**/*",
       "package.json"
     ],
+    "asarUnpack": [
+      "**/*.node"
+    ],
     "win": {
       "target": "nsis",
       "icon": "build/icon.ico"
@@ -61,10 +64,12 @@
     "webpack-cli": "^5.1.0"
   },
   "dependencies": {
+    "better-sqlite3": "^9.6.0",
     "react": "^18.2.0",
     "react-dom": "^18.2.0"
   },
   "allowScripts": {
-    "electron@28.3.3": true
+    "electron@28.3.3": true,
+    "better-sqlite3@9.6.0": true
   }
 }

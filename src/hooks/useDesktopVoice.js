@@ -62,7 +62,14 @@ export default function useDesktopVoice(onCommand) {
       setStatus(enabled.current ? 'waiting' : 'off');
     };
     if (native) {
-      window.electronAPI.speakText(plainText).then((ok) => {
+      const selectedVoice = localStorage.getItem('axiom.desktop.voice') || 'windows';
+      setVoiceError('');
+      window.electronAPI.speakText(plainText, selectedVoice).then(async (ok) => {
+        if (utterance.current !== next) return;
+        if (!ok && selectedVoice !== 'windows') {
+          setVoiceError('Kokoro could not speak. Trying the Windows default voice.');
+          ok = await window.electronAPI.speakText(plainText, 'windows');
+        }
         if (utterance.current !== next) return;
         if (!ok) setVoiceError('Windows speech output failed.');
         finish();

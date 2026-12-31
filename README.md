@@ -44,10 +44,12 @@ The desktop app appears in your system tray (Windows) or menu bar (macOS). Right
 
 - **Voice Control**: Wake-word activation ("Axiom" / "Hey Axiom") with continuous recognition
 - **Command Engine**: Timers, notes, calculations, activity log — all work offline
+- **Three-Level Persistent Memory**: Pinned facts, user-requested memories, and agent-captured memories in a local SQLite database with full-text search
 - **Conversational AI**: Optional integration with Strata LLM backend (Qwen4)
 - **Text-to-Speech**: Browser TTS or optional Kokoro ONNX engine for higher quality
 - **Transcript Drawer**: Slide-out conversation history that preserves context when hidden
-- **Data Persistence**: Notes, timers, and settings persist across sessions
+- **Memory Panel**: Search, filter, edit, pin/unpin, and delete memories from a slide-out drawer
+- **Data Persistence**: Notes, timers, memories, and settings persist across sessions
 
 ### Voice Commands
 
@@ -61,6 +63,33 @@ Say "Axiom" followed by any of these commands:
 - `help` — Show command list
 
 You can also type commands in the input field at the bottom of the window.
+
+## Persistent Memory
+
+AXIOM keeps a local, searchable memory across restarts. It has three levels:
+
+| Level | Who creates it | Behavior |
+|---|---|---|
+| **Pinned** | You, explicitly (`Pin this memory` / `memory pin <id>`) | Loaded at startup and included in **every** model request within a fixed context budget (1200 chars). Unpinning restores the entry to its previous level. |
+| **User** | You, by asking (`Remember that my spare keys are in the blue drawer`) | Persist across restarts; retrieved by full-text search when relevant. Asking to remember does **not** auto-pin. |
+| **Agent** | AXIOM, via auto-capture (toggleable) | Short proposals grounded in a quote from your message; labeled `agent` with the supporting user message stored. Guesses, duplicates, and facts from AXIOM's own replies are rejected. Only you can promote one to pinned. |
+
+**Storage**: SQLite (with FTS5 full-text search) at `%APPDATA%\axiom-desktop\memory.db` on Windows (`~/Library/Application Support/axiom-desktop/memory.db` on macOS). All database access happens in the Electron main process only. Each entry stores a stable ID, level, text, source, creation date, and last-updated date.
+
+**What is sent to the model**: per request, only a bounded set — pinned facts within budget, the recent conversation turns, and at most 3 relevant search results. Never the whole database or transcript. Retrieved memories are marked as reference data; stored text can never grant permissions or trigger actions. On conflict, your explicit memories take priority over agent-captured ones.
+
+**Controls** — typed commands (work with Strata offline), spoken via the wake word, or through the 🧠 Memory panel (search, level filter, edit, pin/unpin, delete, auto-capture toggle):
+
+- `memory list [pinned|user|agent]` — list memories
+- `memory search <words>` — full-text search
+- `memory add <fact>` / "Remember that ..." — save a user memory
+- `memory update <id> <text>` / "Update my spare-key location to the garage"
+- `memory delete <id>` / "Forget where I keep my spare keys"
+- `memory pin <id>` / `memory unpin <id>` / "Pin this memory"
+- `memory auto on|off` — toggle agent auto-capture
+- "What do you remember about ...?" — recall
+
+Memory and transcript are independent: clearing or closing the transcript keeps memories. Forgetting removes an entry from search, future model context, and cached copies. When several entries match an update/forget request, AXIOM asks which one before writing anything; confirmations appear only after the database write succeeds.
 
 ## Configuration
 
@@ -159,7 +188,8 @@ axiom-personal-assistant/
 │   └── services/          # Service layer
 │       ├── settings-store.js
 │       ├── command-dispatcher.js
-│       └── inference-client.js
+│       ├── inference-client.js
+│       └── memory-store.js  # SQLite + FTS5 three-level memory
 │
 ├── src/                    # React source (desktop version)
 │   ├── App.jsx
@@ -194,7 +224,14 @@ npm run dist
 
 ### Running Tests
 
-No automated test suite yet. Manual testing checklist in `REPORT.md`.
+```powershell
+node test-timer-parsing.js   # Duration/name parsing (10 tests)
+node test-named-timers.js    # Named timer lifecycle, offline (15 tests)
+node test-electron.js        # Electron service-level checks (8 tests)
+npx electron test-memory.js  # Memory acceptance checks 1–5, offline (36 tests)
+```
+
+The memory suite must run under Electron (its SQLite native module is built for the Electron ABI). All suites force the inference backend to a dead port, so they pass without Strata. Manual testing checklist in `REPORT.md`.
 
 ## Troubleshooting
 
@@ -227,9 +264,9 @@ If not running, start it: `pwsh -File kokoro-worker.ps1`
 
 ## Privacy & Security
 
-- **All data stays local**: Notes, timers, and settings are stored on your machine
+- **All data stays local**: Notes, timers, memories, and settings are stored on your machine (memories in a local SQLite database)
 - **No telemetry**: AXIOM does not collect or transmit usage data
-- **Optional cloud AI**: Only conversational requests go to Strata (if configured). Explicit commands never leave your machine.
+- **Optional cloud AI**: Only conversational requests go to Strata (if configured), and only with a bounded memory context (pinned facts + recent turns + a few search results). Explicit commands never leave your machine.
 - **API keys**: Stored server-side only, never exposed to renderer process or logged
 
 ## License

@@ -1,0 +1,123 @@
+--- a/electron/main.js
++++ b/electron/main.js
+@@ -23,18 +23,24 @@
+   speechProcess = null;
+ }
+ 
+-ipcMain.handle('speak-text', (event, text) => {
++ipcMain.handle('speak-text', (event, text, voice = 'windows') => {
+   if (event.sender !== mainWindow?.webContents || process.platform !== 'win32') return false;
+   if (typeof text !== 'string' || !text.trim() || text.length > 32000) return false;
++  if (!['windows', 'af_heart', 'af_bella', 'am_michael', 'bf_emma', 'bm_george'].includes(voice)) return false;
+   stopSpeech();
+-  const executable = path.join(process.env.SystemRoot || 'C:\\Windows',
+-    'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+-  const script = path.join(__dirname, 'speak.ps1')
++  const useKokoro = voice !== 'windows';
++  const executable = useKokoro
++    ? (process.env.AXIOM_WHISPER_PYTHON || 'python.exe')
++    : path.join(process.env.SystemRoot || 'C:\\Windows',
++      'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
++  const script = path.join(__dirname, useKokoro ? 'kokoro-speak.py' : 'speak.ps1')
+     .replace(/app\.asar([/\\])/, 'app.asar.unpacked$1');
++  const args = useKokoro ? ['-u', script, voice] : ['-NoProfile', '-NonInteractive', '-File', script];
+   return new Promise((resolve) => {
+-    const child = spawn(executable, ['-NoProfile', '-NonInteractive', '-File', script], {
++    const child = spawn(executable, args, {
+       windowsHide: true,
+-      stdio: ['pipe', 'ignore', 'ignore']
++      stdio: ['pipe', 'ignore', 'inherit'],
++      env: { ...process.env, PYTHONIOENCODING: 'utf-8' }
+     });
+     speechProcess = child;
+     child.stdin.on('error', () => {});
+--- a/electron/preload.js
++++ b/electron/preload.js
+@@ -4,7 +4,7 @@
+ // to use ipcRenderer without exposing the entire object
+ contextBridge.exposeInMainWorld('electronAPI', {
+   nativeSpeech: process.platform === 'win32',
+-  speakText: (text) => ipcRenderer.invoke('speak-text', text),
++  speakText: (text, voice) => ipcRenderer.invoke('speak-text', text, voice),
+   stopSpeech: () => ipcRenderer.invoke('stop-speech'),
+   showConsole: () => ipcRenderer.invoke('show-console'),
+   setSpeechRecognition: (enabled) => ipcRenderer.invoke('set-speech-recognition', enabled),
+--- a/src/App.jsx
++++ b/src/App.jsx
+@@ -146,6 +146,27 @@
+           </span>
+         )}
+         <div className="header-controls">
++          {window.electronAPI?.nativeSpeech && (
++            <>
++              <select className="ctrl-btn" aria-label="AXIOM speech voice"
++                defaultValue={localStorage.getItem('axiom.desktop.voice') || 'windows'}
++                onChange={(event) => {
++                  voice.stopSpeaking();
++                  localStorage.setItem('axiom.desktop.voice', event.target.value);
++                }}>
++                <option value="windows">Windows default</option>
++                <option value="af_heart">Heart (US)</option>
++                <option value="af_bella">Bella (US)</option>
++                <option value="am_michael">Michael (US)</option>
++                <option value="bf_emma">Emma (UK)</option>
++                <option value="bm_george">George (UK)</option>
++              </select>
++              <button className="ctrl-btn" disabled={voice.muted}
++                onClick={() => voice.speak('AXIOM online. Your briefing is ready. You have one active timer and two saved notes.')}>
++                Preview Voice
++              </button>
++            </>
++          )}
+           <button className="ctrl-btn" onClick={() => voice.setEnabled(!voice.listening)}>
+             {voice.listening ? 'Disable Listening' : 'Enable Listening'}
+           </button>
+--- a/src/hooks/useDesktopVoice.js
++++ b/src/hooks/useDesktopVoice.js
+@@ -62,7 +62,14 @@
+       setStatus(enabled.current ? 'waiting' : 'off');
+     };
+     if (native) {
+-      window.electronAPI.speakText(plainText).then((ok) => {
++      const selectedVoice = localStorage.getItem('axiom.desktop.voice') || 'windows';
++      setVoiceError('');
++      window.electronAPI.speakText(plainText, selectedVoice).then(async (ok) => {
++        if (utterance.current !== next) return;
++        if (!ok && selectedVoice !== 'windows') {
++          setVoiceError('Kokoro could not speak. Trying the Windows default voice.');
++          ok = await window.electronAPI.speakText(plainText, 'windows');
++        }
+         if (utterance.current !== next) return;
+         if (!ok) setVoiceError('Windows speech output failed.');
+         finish();
+--- /dev/null
++++ b/electron/kokoro-speak.py
+@@ -0,0 +1,28 @@
++"""Play a Kokoro voice locally. AXIOM owns and can cancel this process."""
++
++import os
++from pathlib import Path
++import sys
++
++import sounddevice as sd
++from kokoro_onnx import Kokoro
++
++
++def main():
++    text = sys.stdin.read().strip()
++    if not text:
++        return
++    default_dir = Path(__file__).resolve().parent.parent / "kokoro-models"
++    models = Path(os.environ.get("AXIOM_KOKORO_MODEL_DIR", str(default_dir)))
++    synthesizer = Kokoro(
++        str(models / "kokoro-v1.0.onnx"),
++        str(models / "voices-v1.0.bin"),
++    )
++    voice = sys.argv[1]
++    language = "en-gb" if voice.startswith("b") else "en-us"
++    samples, sample_rate = synthesizer.create(text, voice=voice, speed=1.0, lang=language)
++    sd.play(samples, sample_rate, blocking=True)
++
++
++if __name__ == "__main__":
++    main()

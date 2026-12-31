@@ -1,0 +1,117 @@
+[
+  {
+    "at": "2026-12-31T01:05:18.147Z",
+    "cmd": "hello there",
+    "outcome": "ok"
+  },
+  {
+    "at": "2026-12-31T01:05:18.154Z",
+    "cmd": "Remember that my spare keys are in the blue drawer.",
+    "outcome": "ok"
+  },
+  {
+    "at": "2026-12-31T01:05:18.165Z",
+    "cmd": "What do you remember about my spare keys?",
+    "outcome": "ok"
+  },
+  {
+    "at": "2026-12-31T01:05:18.171Z",
+    "cmd": "I'm still working through the Phoenix migration this week.",
+    "outcome": "ok"
+  },
+  {
+    "at": "2026-12-31T01:05:18.174Z",
+    "cmd": "The deployment pipeline finished successfully tonight.",
+    "outcome": "ok"
+  },
+  {
+    "at": "2026-12-31T01:05:18.180Z",
+    "cmd": "I usually have tea instead of coffee in the morning.",
+    "outcome": "ok"
+  },
+  {
+    "at": "2026-12-31T01:05:18.186Z",
+    "cmd": "Update my spare-key location to the garage",
+    "outcome": "ok"
+  },
+  {
+    "at": "2026-12-31T01:05:18.201Z",
+    "cmd": "What do you remember about my spare keys?",
+    "outcome": "ok"
+  },
+  {
+    "at": "2026-12-31T01:05:18.209Z",
+    "cmd": "Forget where I keep my spare keys",
+    "outcome": "ok"
+  },
+  {
+    "at": "2026-12-31T01:05:18.211Z",
+    "cmd": "Forget spare",
+    "outcome": "ok"
+  },
+  {
+    "at": "2026-12-31T01:05:18.217Z",
+    "cmd": "1",
+    "outcome": "ok"
+  },
+  {
+    "at": "2026-12-31T01:05:18.225Z",
+    "cmd": "memory list",
+    "outcome": "ok"
+  },
+  {
+    "at": "2026-12-31T01:05:18.230Z",
+    "cmd": "memory search tire",
+    "outcome": "ok"
+  },
+  {
+    "at": "2026-12-31T01:05:18.231Z",
+    "cmd": "memory add offline probe fact",
+    "outcome": "ok"
+  },
+  {
+    "at": "2026-12-31T01:05:18.237Z",
+    "cmd": "memory auto status",
+    "outcome": "ok"
+  },
+  {
+    "at": "2026-12-31T01:05:18.243Z",
+    "cmd": "memory pin 999",
+    "outcome": "error: No memory with id 999."
+  },
+  {
+    "at": "2026-12-31T01:05:18.249Z",
+    "cmd": "memory add offline probe fact",
+    "outcome": "ok"
+  },
+  {
+    "at": "2026-12-31T01:05:18.255Z",
+    "cmd": "memory update 6 offline probe fact v2",
+    "outcome": "ok"
+  },
+  {
+    "at": "2026-12-31T01:05:18.262Z",
+    "cmd": "memory delete 6",
+    "outcome": "ok"
+  },
+  {
+    "at": "2026-12-31T01:05:18.267Z",
+    "cmd": "memory pin 1",
+    "outcome": "ok"
+  },
+  {
+    "at": "2026-12-31T01:05:18.274Z",
+    "cmd": "memory unpin 1",
+    "outcome": "ok"
+  },
+  {
+    "at": "2026-12-31T01:05:18.281Z",
+    "cmd": "Remember that the wifi code is strataplug",
+    "outcome": "ok"
+  },
+  {
+    "at": "2026-12-31T01:05:18.287Z",
+    "cmd": "Forget the wifi code",
+    "outcome": "ok"
+  }
+]

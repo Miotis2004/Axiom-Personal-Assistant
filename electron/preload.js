@@ -4,7 +4,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 // to use ipcRenderer without exposing the entire object
 contextBridge.exposeInMainWorld('electronAPI', {
   nativeSpeech: process.platform === 'win32',
-  speakText: (text) => ipcRenderer.invoke('speak-text', text),
+  speakText: (text, voice) => ipcRenderer.invoke('speak-text', text, voice),
   stopSpeech: () => ipcRenderer.invoke('stop-speech'),
   showConsole: () => ipcRenderer.invoke('show-console'),
   setSpeechRecognition: (enabled) => ipcRenderer.invoke('set-speech-recognition', enabled),
@@ -32,6 +32,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Models
   discoverModels: () => ipcRenderer.invoke('discover-models'),
   setModel: (modelId) => ipcRenderer.invoke('set-model', modelId),
+  
+  // Memory (three-level persistent memory; SQLite access stays in main)
+  memory: {
+    list: (opts) => ipcRenderer.invoke('memory-list', opts),
+    search: (query, opts) => ipcRenderer.invoke('memory-search', query, opts),
+    add: (text, level) => ipcRenderer.invoke('memory-add', text, level),
+    update: (id, text) => ipcRenderer.invoke('memory-update', id, text),
+    remove: (id) => ipcRenderer.invoke('memory-delete', id),
+    pin: (id) => ipcRenderer.invoke('memory-pin', id),
+    unpin: (id) => ipcRenderer.invoke('memory-unpin', id),
+    getAutoCapture: () => ipcRenderer.invoke('memory-get-auto-capture'),
+    setAutoCapture: (enabled) => ipcRenderer.invoke('memory-set-auto-capture', enabled)
+  },
   
   // Voice control events from main process
   onToggleListening: (callback) => {

@@ -29,7 +29,14 @@ class InferenceClient {
     }
   }
 
-  async chat(message, tools = []) {
+  /**
+   * @param {string} message user message
+   * @param {Array} tools optional tool definitions
+   * @param {object} options {systemContext} — a bounded, per-request memory
+   *   context block. It is sent with the request but deliberately NOT stored
+   *   in history, so deleted/forgotten memories never linger in cached copies.
+   */
+  async chat(message, tools = [], options = {}) {
     if (!this.model) {
       throw new Error('No model selected. Please select a model first.');
     }
@@ -42,9 +49,15 @@ class InferenceClient {
       this.history = this.history.slice(-this.maxHistory);
     }
 
+    const requestMessages = [];
+    if (options.systemContext) {
+      requestMessages.push({ role: 'system', content: options.systemContext });
+    }
+    requestMessages.push(...this.history);
+
     const requestBody = {
       model: this.model,
-      messages: this.history,
+      messages: requestMessages,
       max_tokens: 2048,
       temperature: 0.7
     };
@@ -91,6 +104,26 @@ class InferenceClient {
       console.error('Chat request failed:', e);
       throw e;
     }
+  }
+
+  /**
+   * One-shot completion that does NOT touch conversation history.
+   * Used for background tasks like memory auto-capture proposals.
+   */
+  async complete(messages, { maxTokens = 256, temperature = 0 } = {}) {
+    if (!this.model) {
+      throw new Error('No model selected.');
+    }
+    const response = await this.fetchJSON(
+      `${this.baseUrl}/chat/completions`,
+      'POST',
+      { model: this.model, messages, max_tokens: maxTokens, temperature }
+    );
+    if (response.error) {
+      throw new Error(response.error.message || 'Inference request failed');
+    }
+    const choice = response.choices?.[0];
+    return choice?.message?.content || '';
   }
 
   async handleToolCalls(toolCalls) {

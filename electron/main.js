@@ -7,6 +7,7 @@ const startRecognition = require('./services/recognition');
 const SettingsStore = require('./services/settings-store');
 const CommandDispatcher = require('./services/command-dispatcher');
 const InferenceClient = require('./services/inference-client');
+const MemoryStore = require('./services/memory-store');
 
 let mainWindow = null;
 let tray = null;
@@ -14,6 +15,7 @@ let trayMenu = null;
 let settingsStore = null;
 let commandDispatcher = null;
 let inferenceClient = null;
+let memoryStore = null;
 let timerInterval = null;
 let stopRecognition = null;
 let speechProcess = null;
@@ -23,18 +25,24 @@ function stopSpeech() {
   speechProcess = null;
 }
 
-ipcMain.handle('speak-text', (event, text) => {
+ipcMain.handle('speak-text', (event, text, voice = 'windows') => {
   if (event.sender !== mainWindow?.webContents || process.platform !== 'win32') return false;
   if (typeof text !== 'string' || !text.trim() || text.length > 32000) return false;
+  if (!['windows', 'af_heart', 'af_bella', 'am_michael', 'bf_emma', 'bm_george'].includes(voice)) return false;
   stopSpeech();
-  const executable = path.join(process.env.SystemRoot || 'C:\\Windows',
-    'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const script = path.join(__dirname, 'speak.ps1')
+  const useKokoro = voice !== 'windows';
+  const executable = useKokoro
+    ? (process.env.AXIOM_WHISPER_PYTHON || 'python.exe')
+    : path.join(process.env.SystemRoot || 'C:\\Windows',
+      'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const script = path.join(__dirname, useKokoro ? 'kokoro-speak.py' : 'speak.ps1')
     .replace(/app\.asar([/\\])/, 'app.asar.unpacked$1');
+  const args = useKokoro ? ['-u', script, voice] : ['-NoProfile', '-NonInteractive', '-File', script];
   return new Promise((resolve) => {
-    const child = spawn(executable, ['-NoProfile', '-NonInteractive', '-File', script], {
+    const child = spawn(executable, args, {
       windowsHide: true,
-      stdio: ['pipe', 'ignore', 'ignore']
+      stdio: ['pipe', 'ignore', 'inherit'],
+      env: { ...process.env, PYTHONIOENCODING: 'utf-8' }
     });
     speechProcess = child;
     child.stdin.on('error', () => {});
@@ -100,7 +108,21 @@ ipcMain.handle('set-speech-recognition', (event, enabled) => {
 function initServices() {
   settingsStore = new SettingsStore();
   inferenceClient = new InferenceClient(settingsStore);
-  commandDispatcher = new CommandDispatcher(settingsStore, inferenceClient);
+
+  // Persistent memory: SQLite + FTS5 in the app data directory.
+  // Pinned facts are loaded at startup and injected into model requests.
+  memoryStore = new MemoryStore({
+    dbPath: path.join(app.getPath('userData'), 'memory.db')
+  });
+  try {
+    memoryStore.init();
+    console.log(`Memory store ready (${memoryStore.count()} entries) at ${memoryStore.dbPath}`);
+  } catch (e) {
+    console.error('Memory store failed to initialize:', e.message);
+    memoryStore = null; // app keeps working without memory features
+  }
+
+  commandDispatcher = new CommandDispatcher(settingsStore, inferenceClient, memoryStore);
   
   // Auto-discover models on startup (non-blocking)
   inferenceClient.discoverModels().then(models => {
@@ -243,6 +265,7 @@ app.on('before-quit', () => {
     clearInterval(timerInterval);
     timerInterval = null;
   }
+  if (memoryStore) memoryStore.close();
 });
 
 // ==================== IPC Handlers ====================
@@ -307,4 +330,100 @@ ipcMain.handle('set-model', async (event, modelId) => {
 
 ipcMain.on('set-listening-state', (event, enabled) => {
   settingsStore.setSetting('voiceEnabled', enabled);
+});
+
+// ==================== Memory IPC (main-process-only database access) ====================
+
+function memoryGuard() {
+  return memoryStore;
+}
+
+ipcMain.handle('memory-list', async (event, opts = {}) => {
+  const mem = memoryGuard();
+  if (!mem) return { success: false, error: 'Memory store unavailable' };
+  try {
+    return { success: true, memories: mem.list({ level: opts.level || null, limit: opts.limit || 200 }) };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+});
+
+ipcMain.handle('memory-search', async (event, query, opts = {}) => {
+  const mem = memoryGuard();
+  if (!mem) return { success: false, error: 'Memory store unavailable' };
+  try {
+    return { success: true, memories: mem.search(query, { levels: opts.levels || null, limit: opts.limit || 20 }) };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+});
+
+ipcMain.handle('memory-add', async (event, text, level = 'user') => {
+  const mem = memoryGuard();
+  if (!mem) return { success: false, error: 'Memory store unavailable' };
+  try {
+    return { success: true, memory: mem.add({ level, text, source: 'panel' }) };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+});
+
+ipcMain.handle('memory-update', async (event, id, text) => {
+  const mem = memoryGuard();
+  if (!mem) return { success: false, error: 'Memory store unavailable' };
+  try {
+    const row = mem.update(id, text);
+    return row ? { success: true, memory: row } : { success: false, error: `No memory with id ${id}` };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+});
+
+ipcMain.handle('memory-delete', async (event, id) => {
+  const mem = memoryGuard();
+  if (!mem) return { success: false, error: 'Memory store unavailable' };
+  try {
+    const ok = mem.delete(id);
+    return ok ? { success: true } : { success: false, error: `No memory with id ${id}` };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+});
+
+ipcMain.handle('memory-pin', async (event, id) => {
+  const mem = memoryGuard();
+  if (!mem) return { success: false, error: 'Memory store unavailable' };
+  try {
+    const row = mem.pin(id);
+    return row ? { success: true, memory: row } : { success: false, error: `No memory with id ${id}` };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+});
+
+ipcMain.handle('memory-unpin', async (event, id) => {
+  const mem = memoryGuard();
+  if (!mem) return { success: false, error: 'Memory store unavailable' };
+  try {
+    const row = mem.unpin(id);
+    return row ? { success: true, memory: row } : { success: false, error: `No memory with id ${id}` };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+});
+
+ipcMain.handle('memory-get-auto-capture', async () => {
+  const mem = memoryGuard();
+  if (!mem) return { success: false, error: 'Memory store unavailable' };
+  return { success: true, enabled: mem.getAutoCapture() };
+});
+
+ipcMain.handle('memory-set-auto-capture', async (event, enabled) => {
+  const mem = memoryGuard();
+  if (!mem) return { success: false, error: 'Memory store unavailable' };
+  try {
+    return { success: true, enabled: mem.setAutoCapture(Boolean(enabled)) };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
 });

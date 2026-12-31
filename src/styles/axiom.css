@@ -120,6 +120,38 @@ body {
   overflow-y: auto;
 }
 
+/* While listening, inline captions are hidden so the console centers
+   on the status ring and its state labels. */
+.console-main--focus {
+  justify-content: center;
+}
+
+/* Compact timer alert shown while listening (inline previews hidden) */
+.timer-alert-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 560px;
+  padding: 12px 20px;
+  border: 1px solid var(--teal-dim);
+  border-radius: 8px;
+  background: rgba(95, 211, 196, 0.08);
+  color: var(--ink);
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+.timer-alert-banner .read-hint {
+  margin-left: auto;
+  color: var(--ink-dim);
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.timer-alert-banner:hover .read-hint {
+  color: var(--teal);
+}
+
 /* Status Ring */
 .status-ring-container {
   position: relative;
@@ -134,6 +166,17 @@ body {
   width: 280px;
   height: 280px;
   color: var(--teal);
+}
+
+/* The pulse/spin animation scales and rotates the inner ring via CSS
+   transform. SVG elements default to transform-origin at the viewBox
+   origin (0 0), which pushes the ring off-center at peak expansion.
+   Anchor transforms to the circle's own box so the inner ring expands
+   and contracts concentrically around the static outer ring. */
+.ring-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  will-change: transform, opacity;
 }
 
 .state-off .ring-pulse {
@@ -466,6 +509,234 @@ body {
   .status-ring {
     width: 220px;
     height: 220px;
+  }
+}
+
+/* ==================== Memory Drawer ==================== */
+.memory-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  width: 420px;
+  height: 100vh;
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+  transform: translateX(100%);
+  transition: transform 0.3s ease;
+  z-index: 1001;
+  display: flex;
+  flex-direction: column;
+}
+
+.memory-drawer.open {
+  transform: translateX(0);
+}
+
+.memory-controls {
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.memory-search-input {
+  width: 100%;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 0.85rem;
+  padding: 8px 10px;
+  border-radius: 4px;
+}
+
+.memory-search-input:focus {
+  outline: 1px solid var(--teal);
+}
+
+.memory-level-filters {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.level-filter {
+  font-family: 'Courier New', monospace;
+  font-size: 0.7rem;
+  letter-spacing: 0.05em;
+  background: none;
+  border: 1px solid var(--line);
+  color: var(--ink-dim);
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: color 0.2s ease, border-color 0.2s ease;
+}
+
+.level-filter:hover {
+  color: var(--ink);
+}
+
+.level-filter.active {
+  color: var(--teal);
+  border-color: var(--teal);
+}
+
+.auto-capture-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.75rem;
+  color: var(--ink-dim);
+  cursor: pointer;
+}
+
+.auto-capture-toggle input {
+  accent-color: var(--teal);
+}
+
+.memory-status {
+  margin: 10px 20px 0;
+  padding: 8px 12px;
+  border-radius: 4px;
+  font-size: 0.78rem;
+}
+
+.memory-status--ok {
+  border: 1px solid var(--teal);
+  color: var(--teal);
+}
+
+.memory-status--error {
+  border: 1px solid #e05c5c;
+  color: #e05c5c;
+}
+
+.memory-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.memory-entry {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 10px 12px;
+  background: var(--bg);
+}
+
+.memory-entry--pinned {
+  border-color: var(--amber);
+}
+
+.memory-entry-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.memory-level-badge {
+  font-family: 'Courier New', monospace;
+  font-size: 0.65rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--ink-dim);
+}
+
+.memory-entry--pinned .memory-level-badge {
+  color: var(--amber);
+  border-color: var(--amber);
+}
+
+.memory-entry--agent .memory-level-badge {
+  color: var(--teal);
+  border-color: var(--teal);
+}
+
+.memory-id,
+.memory-source,
+.memory-date {
+  font-size: 0.68rem;
+  color: var(--ink-dim);
+}
+
+.memory-text {
+  line-height: 1.5;
+  color: var(--ink);
+  font-size: 0.88rem;
+  word-break: break-word;
+}
+
+.memory-ref {
+  margin-top: 6px;
+  font-size: 0.72rem;
+  color: var(--ink-dim);
+  font-style: italic;
+  border-left: 2px solid var(--line);
+  padding-left: 8px;
+}
+
+.memory-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+
+.memory-edit textarea {
+  width: 100%;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 0.85rem;
+  padding: 6px 8px;
+  border-radius: 4px;
+  resize: vertical;
+}
+
+.memory-edit-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.btn.small {
+  font-family: 'Courier New', monospace;
+  font-size: 0.7rem;
+  letter-spacing: 0.05em;
+  padding: 4px 10px;
+  border-radius: 4px;
+  border: 1px solid var(--teal);
+  background: none;
+  color: var(--teal);
+  cursor: pointer;
+}
+
+.btn.small.ghost {
+  border-color: var(--line);
+  color: var(--ink-dim);
+}
+
+.btn.small.ghost:hover {
+  color: var(--ink);
+  border-color: var(--ink-dim);
+}
+
+.btn.small.danger {
+  border-color: #e05c5c;
+  color: #e05c5c;
+}
+
+@media (max-width: 900px) {
+  .memory-drawer {
+    width: 100%;
   }
 }
 

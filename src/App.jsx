@@ -2,12 +2,14 @@ import React, { useState, useEffect, useCallback } from 'react';
 import StatusRing from './components/StatusRing';
 import Captions from './components/Captions';
 import TranscriptDrawer from './components/TranscriptDrawer';
+import MemoryDrawer from './components/MemoryDrawer';
 import CommandInput from './components/CommandInput';
 import useDesktopVoice from './hooks/useDesktopVoice';
 
 function App() {
   const [state, setState] = useState('off');
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [memoryOpen, setMemoryOpen] = useState(false);
   const [messages, setMessages] = useState([]);
   const [currentUtterance, setCurrentUtterance] = useState('');
   const [latestReply, setLatestReply] = useState('');
@@ -67,7 +69,8 @@ function App() {
     if (!command || !command.trim()) return;
     
     const trimmed = command.trim();
-    if (/^(?:show(?: me)?|hide)(?: the)? (?:conversation )?transcript[.!?]?$/i.test(trimmed)) {
+    // "show me the transcript", "hide transcript", "Axiom, show me the conversation transcript", etc.
+    if (/^(?:axiom[,\s]+)?(?:please\s+)?(?:show(?:\s+me)?|hide)(?:\s+the)?(?:\s+(?:conversation|full))?\s+transcript[.!?]*$/i.test(trimmed)) {
       const show = /^show/i.test(trimmed);
       setDrawerOpen(show);
       if (show) window.electronAPI.showConsole().catch(() => {});
@@ -146,6 +149,27 @@ function App() {
           </span>
         )}
         <div className="header-controls">
+          {window.electronAPI?.nativeSpeech && (
+            <>
+              <select className="ctrl-btn" aria-label="AXIOM speech voice"
+                defaultValue={localStorage.getItem('axiom.desktop.voice') || 'windows'}
+                onChange={(event) => {
+                  voice.stopSpeaking();
+                  localStorage.setItem('axiom.desktop.voice', event.target.value);
+                }}>
+                <option value="windows">Windows default</option>
+                <option value="af_heart">Heart (US)</option>
+                <option value="af_bella">Bella (US)</option>
+                <option value="am_michael">Michael (US)</option>
+                <option value="bf_emma">Emma (UK)</option>
+                <option value="bm_george">George (UK)</option>
+              </select>
+              <button className="ctrl-btn" disabled={voice.muted}
+                onClick={() => voice.speak('AXIOM online. Your briefing is ready. You have one active timer and two saved notes.')}>
+                Preview Voice
+              </button>
+            </>
+          )}
           <button className="ctrl-btn" onClick={() => voice.setEnabled(!voice.listening)}>
             {voice.listening ? 'Disable Listening' : 'Enable Listening'}
           </button>
@@ -161,6 +185,14 @@ function App() {
           >
             📜 {drawerOpen ? 'hide transcript' : 'transcript'}
           </button>
+          <button 
+            className="ctrl-btn" 
+            onClick={() => setMemoryOpen(!memoryOpen)}
+            aria-pressed={memoryOpen}
+            title="Open the memory panel"
+          >
+            🧠 {memoryOpen ? 'hide memory' : 'memory'}
+          </button>
         </div>
       </header>
 
@@ -172,14 +204,30 @@ function App() {
         </div>
       )}
 
-      <main className="console-main">
+      <main className={voice.listening ? 'console-main console-main--focus' : 'console-main'}>
         <StatusRing state={state === 'processing' ? state : voice.status} />
         
-        <Captions 
-          currentUtterance={currentUtterance}
-          latestReply={latestReply}
-          onReadFullReply={() => setDrawerOpen(true)}
-        />
+        {voice.listening ? (
+          // While listening: inline utterance + reply previews are hidden so the
+          // console stays focused on the ring and its status. Messages keep
+          // recording to the transcript drawer; timer alerts remain visible.
+          latestReply && latestReply.startsWith('⏰') && (
+            <div
+              className="timer-alert-banner"
+              role="status"
+              title="Open the transcript"
+              onClick={() => setDrawerOpen(true)}
+            >
+              {latestReply} <span className="read-hint">open transcript →</span>
+            </div>
+          )
+        ) : (
+          <Captions 
+            currentUtterance={currentUtterance}
+            latestReply={latestReply}
+            onReadFullReply={() => setDrawerOpen(true)}
+          />
+        )}
       </main>
 
       <footer className="console-footer">
@@ -190,6 +238,13 @@ function App() {
         isOpen={drawerOpen}
         messages={messages}
         onClose={() => setDrawerOpen(false)}
+      />
+
+      {/* Memory is stored independently of the transcript: closing or
+          clearing the conversation never removes saved memories. */}
+      <MemoryDrawer 
+        isOpen={memoryOpen}
+        onClose={() => setMemoryOpen(false)}
       />
     </div>
   );

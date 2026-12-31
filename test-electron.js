@@ -90,7 +90,7 @@ async function runTests() {
   // Test 4: Timer set and list
   await test('timer command creates timer', async () => {
     const result = await dispatcher.dispatch('timer 1 minute test-timer');
-    if (!result.text.includes('Timer set')) {
+    if (!result.text.includes('started')) {
       throw new Error('Timer not set');
     }
     
