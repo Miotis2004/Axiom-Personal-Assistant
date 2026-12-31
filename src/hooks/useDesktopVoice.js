@@ -143,7 +143,25 @@ export default function useDesktopVoice(onCommand) {
     holding.current = false;
     endRequested.current = false;
     setDictation('transcribing');
-    window.electronAPI.dictateEnd().catch(() => {});
+    const fail = (message) => {
+      // Finalizing the recording failed (e.g. the worker stopped): surface
+      // the error instead of silently dropping it, and end the session so
+      // the UI and worker state recover.
+      if (holdSession.current) {
+        holdSession.current = false;
+        window.electronAPI.dictateFinished();
+      }
+      setDictation(null);
+      setVoiceError(`Dictation failed: ${message}`);
+    };
+    Promise.resolve()
+      .then(() => window.electronAPI.dictateEnd())
+      .then((result) => {
+        if (!result || result.ok !== true) {
+          fail((result && result.error) || 'the recording could not be finalized.');
+        }
+      })
+      .catch((error) => fail(error.message));
   }
 
   function cancelDictation() {
@@ -228,6 +246,15 @@ export default function useDesktopVoice(onCommand) {
         api.dictateFinished();
         setDictation(null);
         setVoiceError(`Dictation failed: ${text}`);
+        return;
+      }
+      if (kind === 'listening-lost') {
+        // Main process could not restore wake listening after worker failures.
+        enabled.current = false;
+        resetWake();
+        setListening(false);
+        setStatus('off');
+        setVoiceError(text);
         return;
       }
       // Wake-word detection is suspended during a hold: ignore its traffic.

@@ -1,0 +1,83 @@
+{
+  "at": "2026-12-31T18:45:17.493Z",
+  "steps": {
+    "enableClick": true,
+    "beforeHold": {
+      "banner": null,
+      "error": null,
+      "listening": true
+    },
+    "duringHold": {
+      "banner": "● Recording · release Space to send",
+      "error": null,
+      "listening": true
+    },
+    "justBeforeRelease": {
+      "banner": "● Recording · release Space to send",
+      "error": null,
+      "listening": true
+    },
+    "afterRelease": {
+      "banner": null,
+      "error": null,
+      "listening": true
+    },
+    "afterReleaseVoiceEvents": [
+      {
+        "at": 1798742721949,
+        "kind": "ready",
+        "text": ""
+      },
+      {
+        "at": 1798742734523,
+        "kind": "hold-result",
+        "text": "This is the first half of a dictated message with Wake listening on. And this is the second half after a pause."
+      }
+    ],
+    "dispatchCount": 1,
+    "dispatchedInput": "This is the first half of a dictated message with Wake listening on. And this is the second half after a pause.",
+    "transcriptUserText": "This is the first half of a dictated message with Wake listening on. And this is the second half after a pause.",
+    "muteClicked": true,
+    "wakeBriefing": {
+      "ok": true,
+      "input": "Briefing!",
+      "voiceEvents": [
+        {
+          "at": 1798742721949,
+          "kind": "ready",
+          "text": ""
+        },
+        {
+          "at": 1798742734523,
+          "kind": "hold-result",
+          "text": "This is the first half of a dictated message with Wake listening on. And this is the second half after a pause."
+        },
+        {
+          "at": 1798742740612,
+          "kind": "result",
+          "text": "Hey Axiom, Briefing!"
+        }
+      ]
+    },
+    "workerDeath": {
+      "errorShown": "Dictation failed: Whisper recognition stopped.",
+      "listeningRestored": true,
+      "state": {
+        "banner": null,
+        "error": null,
+        "listening": true
+      }
+    },
+    "escape": {
+      "bannerDuring": "● Recording · release Space to send",
+      "bannerAfter": null,
+      "dispatched": false,
+      "state": {
+        "banner": null,
+        "error": null,
+        "listening": true
+      }
+    }
+  },
+  "pass": true
+}

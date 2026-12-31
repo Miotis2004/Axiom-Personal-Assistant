@@ -14,6 +14,28 @@ module.exports = function startRecognition(send, ended) {
   let stopped = false;
   let reportedError = false;
   let diagnostic = '';
+  // Resolves once the worker has opened the microphone stream and emitted
+  // 'ready' — until then it captures nothing, so hold-to-dictate must wait.
+  let ready = false;
+  const readyWaiters = [];
+  const setReady = () => {
+    ready = true;
+    while (readyWaiters.length) readyWaiters.shift()(true);
+  };
+  const whenReady = (timeoutMs) =>
+    new Promise((resolve) => {
+      if (ready || stopped) return resolve(ready);
+      const timer = setTimeout(() => {
+        const i = readyWaiters.indexOf(done);
+        if (i >= 0) readyWaiters.splice(i, 1);
+        resolve(false);
+      }, timeoutMs);
+      const done = () => {
+        clearTimeout(timer);
+        resolve(ready);
+      };
+      readyWaiters.push(done);
+    });
   child.stdin.on('error', () => {});
   const lines = createInterface({ input: child.stdout });
   lines.on('line', (line) => {
@@ -21,10 +43,13 @@ module.exports = function startRecognition(send, ended) {
     let event;
     try { event = JSON.parse(line); } catch { return; }
     if (event.kind === 'error') reportedError = true;
+    if (event.kind === 'ready') setReady();
     send(event);
   });
   child.stderr.on('data', (chunk) => {
     diagnostic = (diagnostic + chunk.toString()).slice(-1200);
+    // Keep the tail of the worker's stderr in the app console for diagnostics.
+    console.error('[whisper-worker]', chunk.toString().trim());
   });
   child.on('error', (error) => {
     if (!stopped) {
@@ -34,6 +59,8 @@ module.exports = function startRecognition(send, ended) {
   });
   child.on('close', () => {
     lines.close();
+    ready = false;
+    while (readyWaiters.length) readyWaiters.shift()(false);
     if (!stopped && !reportedError) {
       send({ kind: 'error', text: diagnostic.trim() || 'Whisper recognition stopped.' });
     }
@@ -54,8 +81,9 @@ module.exports = function startRecognition(send, ended) {
   };
   const stop = () => {
     stopped = true;
+    ready = false;
     lines.close();
     child.kill();
   };
-  return { stop, command };
+  return { stop, command, whenReady, isReady: () => ready };
 };

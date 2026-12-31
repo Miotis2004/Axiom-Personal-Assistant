@@ -1,156 +1,156 @@
 [
   {
-    "at": "2026-12-31T18:13:24.669Z",
+    "at": "2026-12-31T18:45:57.730Z",
     "cmd": "hello there",
     "outcome": "ok"
   },
   {
-    "at": "2026-12-31T18:13:24.677Z",
+    "at": "2026-12-31T18:45:57.737Z",
     "cmd": "Remember that my spare keys are in the blue drawer.",
     "outcome": "ok"
   },
   {
-    "at": "2026-12-31T18:13:24.688Z",
+    "at": "2026-12-31T18:45:57.748Z",
     "cmd": "What do you remember about my spare keys?",
     "outcome": "ok"
   },
   {
-    "at": "2026-12-31T18:13:24.695Z",
+    "at": "2026-12-31T18:45:57.755Z",
     "cmd": "I'm still working through the Phoenix migration this week.",
     "outcome": "ok"
   },
   {
-    "at": "2026-12-31T18:13:24.697Z",
+    "at": "2026-12-31T18:45:57.757Z",
     "cmd": "The deployment pipeline finished successfully tonight.",
     "outcome": "ok"
   },
   {
-    "at": "2026-12-31T18:13:24.704Z",
+    "at": "2026-12-31T18:45:57.763Z",
     "cmd": "I usually have tea instead of coffee in the morning.",
     "outcome": "ok"
   },
   {
-    "at": "2026-12-31T18:13:24.711Z",
+    "at": "2026-12-31T18:45:57.769Z",
     "cmd": "Update my spare-key location to the garage",
     "outcome": "ok"
   },
   {
-    "at": "2026-12-31T18:13:24.731Z",
+    "at": "2026-12-31T18:45:57.786Z",
     "cmd": "What do you remember about my spare keys?",
     "outcome": "ok"
   },
   {
-    "at": "2026-12-31T18:13:24.739Z",
+    "at": "2026-12-31T18:45:57.792Z",
     "cmd": "Forget where I keep my spare keys",
     "outcome": "ok"
   },
   {
-    "at": "2026-12-31T18:13:24.741Z",
+    "at": "2026-12-31T18:45:57.794Z",
     "cmd": "Forget spare",
     "outcome": "ok"
   },
   {
-    "at": "2026-12-31T18:13:24.747Z",
+    "at": "2026-12-31T18:45:57.801Z",
     "cmd": "1",
     "outcome": "ok"
   },
   {
-    "at": "2026-12-31T18:13:24.755Z",
+    "at": "2026-12-31T18:45:57.808Z",
     "cmd": "memory list",
     "outcome": "ok"
   },
   {
-    "at": "2026-12-31T18:13:24.761Z",
+    "at": "2026-12-31T18:45:57.813Z",
     "cmd": "memory search tire",
     "outcome": "ok"
   },
   {
-    "at": "2026-12-31T18:13:24.762Z",
+    "at": "2026-12-31T18:45:57.814Z",
     "cmd": "memory add offline probe fact",
     "outcome": "ok"
   },
   {
-    "at": "2026-12-31T18:13:24.769Z",
+    "at": "2026-12-31T18:45:57.820Z",
     "cmd": "memory auto status",
     "outcome": "ok"
   },
   {
-    "at": "2026-12-31T18:13:24.770Z",
+    "at": "2026-12-31T18:45:57.821Z",
     "cmd": "memory pin 999",
     "outcome": "error: No memory with id 999."
   },
   {
-    "at": "2026-12-31T18:13:24.775Z",
+    "at": "2026-12-31T18:45:57.826Z",
     "cmd": "memory add offline probe fact",
     "outcome": "ok"
   },
   {
-    "at": "2026-12-31T18:13:24.782Z",
+    "at": "2026-12-31T18:45:57.832Z",
     "cmd": "memory update 6 offline probe fact v2",
     "outcome": "ok"
   },
   {
-    "at": "2026-12-31T18:13:24.789Z",
+    "at": "2026-12-31T18:45:57.838Z",
     "cmd": "memory delete 6",
     "outcome": "ok"
   },
   {
-    "at": "2026-12-31T18:13:24.795Z",
+    "at": "2026-12-31T18:45:57.843Z",
     "cmd": "memory pin 1",
     "outcome": "ok"
   },
   {
-    "at": "2026-12-31T18:13:24.801Z",
+    "at": "2026-12-31T18:45:57.844Z",
     "cmd": "memory unpin 1",
     "outcome": "ok"
   },
   {
-    "at": "2026-12-31T18:13:24.808Z",
+    "at": "2026-12-31T18:45:57.845Z",
     "cmd": "Remember that the wifi code is strataplug",
     "outcome": "ok"
   },
   {
-    "at": "2026-12-31T18:13:24.814Z",
+    "at": "2026-12-31T18:45:57.852Z",
     "cmd": "Forget the wifi code",
     "outcome": "ok"
   },
   {
-    "at": "2026-12-31T18:13:24.862Z",
+    "at": "2026-12-31T18:45:57.900Z",
     "cmd": "My name is Ronnie",
     "outcome": "error: connect ECONNREFUSED 127.0.0.1:9"
   },
   {
-    "at": "2026-12-31T18:13:24.864Z",
+    "at": "2026-12-31T18:45:57.903Z",
     "cmd": "Pin this memory",
     "outcome": "ok"
   },
   {
-    "at": "2026-12-31T18:13:24.870Z",
+    "at": "2026-12-31T18:45:57.909Z",
     "cmd": "Pin this memory",
     "outcome": "ok"
   },
   {
-    "at": "2026-12-31T18:13:24.883Z",
+    "at": "2026-12-31T18:45:57.927Z",
     "cmd": "My name is Ronnie, pin this memory",
     "outcome": "ok"
   },
   {
-    "at": "2026-12-31T18:13:24.915Z",
+    "at": "2026-12-31T18:45:57.959Z",
     "cmd": "Pin that my name is Ronnie",
     "outcome": "ok"
   },
   {
-    "at": "2026-12-31T18:13:24.946Z",
+    "at": "2026-12-31T18:45:57.990Z",
     "cmd": "Pin this memory",
     "outcome": "ok"
   },
   {
-    "at": "2026-12-31T18:13:24.947Z",
+    "at": "2026-12-31T18:45:57.991Z",
     "cmd": "My favourite colour is teal",
     "outcome": "ok"
   },
   {
-    "at": "2026-12-31T18:13:24.989Z",
+    "at": "2026-12-31T18:45:58.025Z",
     "cmd": "where are my keys?",
     "outcome": "ok"
   }

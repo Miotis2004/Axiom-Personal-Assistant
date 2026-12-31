@@ -667,3 +667,115 @@ focused window), not physically pressed keys.
   and transcribed as new utterances; the renderer ignores results while it
   is speaking (800 ms grace), but long replies can still leak through. This
   behavior predates dictation and was not changed.
+
+
+# Hold-Space Dictation Fix — "Release submits nothing, listening turns off"
+
+## Symptom (user-reported)
+
+With wake-word listening already enabled, holding Space shows "Recording",
+but releasing submits nothing and listening switches off. Wake-word commands
+work.
+
+## Investigation (before changing code)
+
+Reproduced the exact user flow with `AXIOM_VERIFY_HOLD=1` (wake listening
+enabled through the real UI control first, then hold Space with speech and a
+3 s pause, release). Findings:
+
+- The happy path itself completed: one `hold-result`, one dispatch after
+  release, listening stayed on — so the failure is not in the basic
+  hold/transfer path but in the failure paths around it, which were silent:
+- **`dictateEnd()` failures were silently dropped**: the renderer called
+  `dictateEnd().catch(() => {})`, and main returned a bare `false` when the
+  worker was gone — no error was ever shown, the UI just sat at
+  "Transcribing…" or cleared with nothing submitted.
+- **A worker that died mid-hold (or during startup) produced exactly the
+  reported symptoms**: the only signal was a generic error on process exit
+  ("Whisper recognition stopped."), the tray flipped off ("listening turns
+  off"), and nothing was submitted. Unhandled exceptions in
+  `model.transcribe()` killed the worker outright (the bottom handler only
+  caught ImportError/OSError/ValueError/RuntimeError).
+- **No capture-readiness gate**: `dictate-start` returned success as soon as
+  the worker process spawned. A hold begun while the model was still loading
+  recorded nothing (audio during startup is not captured), yielding an empty
+  `hold-result` → nothing submitted.
+- **Audio still queued at release was dropped**: blocks captured between the
+  last loop iteration and the `hold-end` command were never appended to the
+  recording, losing the tail of the utterance captured up to key-up.
+- `hold-cancel` sent while the worker was mid-transcription was ignored.
+
+## Fixes
+
+- `electron/whisper-recognition.py`
+  - `hold-end` now drains the block queue into the recording first, so audio
+    captured up to (and right around) key-up is always included.
+  - Transcription (hold and wake paths) is wrapped: a failure emits an error
+    event and the worker **stays alive** and returns to wake mode instead of
+    exiting.
+  - `hold-cancel` is honored in any hold-related mode; a cancel during
+    transcription suppresses the pending `hold-result`.
+- `electron/services/recognition.js` — tracks worker readiness (`whenReady`,
+  `isReady`), resolves waiters on close, and logs worker stderr to the app
+  console for diagnostics.
+- `electron/main.js`
+  - `dictate-start` waits for the worker's `ready` (mic stream live) before
+    reporting success — "Recording" now always means real capture; a worker
+    that never becomes ready returns a visible error instead.
+  - `dictate-end` / `dictate-cancel` return structured `{ok, error}` results.
+  - New `listeningUserEnabled` ownership: if the user's listening worker dies,
+    main restarts it (bounded to 3 attempts, error event on each restart);
+    after repeated failures it emits `listening-lost` so the UI can reflect
+    the true state. A hold never touches this: with listening off, the mic is
+    still released when the hold ends (`dictate-finished`).
+- `src/hooks/useDesktopVoice.js`
+  - `endDictation()` surfaces failures: a non-ok result or a rejected invoke
+    shows "Dictation failed: …" and ends the session cleanly instead of
+    silently dropping it.
+  - New `listening-lost` event handling turns the listening UI off with an
+    explanatory error.
+
+## Verification (real microphone audio, Windows Electron app)
+
+`AXIOM_VERIFY_HOLD=1` — wake listening enabled through the UI first, TTS
+speech through the speakers captured by the Logitech BRIO microphone, keys
+injected via `sendInputEvent`. Result (`verify-hold-result.json`):
+`"pass": true`.
+
+1. **Hold with a deliberate pause, release** — banner "● Recording · release
+   Space to send" while held; exactly ONE dispatch after release containing
+   both halves: "This is the first half of a dictated message with Wake
+   listening on. And this is the second half after a pause." Listening stayed
+   on; no error. PASS.
+2. **Transcript** — the dispatched message appears verbatim as the last user
+   message in the transcript drawer. PASS.
+3. **Wake word afterwards** — "Hey Axiom, briefing" (AXIOM output muted so its
+   own voice could not interfere) dispatched "Briefing!" without touching any
+   control. PASS.
+4. **Worker death mid-hold** (simulated by killing the worker process) — the
+   error is surfaced ("Dictation failed: …"), nothing is submitted, and wake
+   listening is restored automatically (worker restarted, tray and UI back to
+   listening). PASS.
+5. **Escape mid-hold** — recording cancelled, banner cleared, nothing
+   dispatched, listening untouched. PASS.
+6. Empty recordings: `hold-result` with empty text submits nothing and the
+   previous listening state is restored (code path exercised in earlier runs).
+
+## Method disclosure
+
+- Audio was synthesized TTS played through the machine's speakers and captured
+  by the real microphone — not a human voice. Keys were injected via
+  Chromium's trusted input pipeline (`sendInputEvent`), not physically
+  pressed.
+- The worker-death scenario was simulated by terminating the worker process;
+  it exercises the same exit → error → restart path a real crash takes.
+- The original user session could not be inspected directly; the pre-fix
+  repro showed the happy path working, so the fixes target the identified
+  silent-failure paths (dead/dying worker, startup race, dropped tail audio),
+  each of which reproduces the reported symptoms.
+
+## Regressions
+
+`test-memory.js` 57/57, `test-timer-parsing.js` 10/10, `test-named-timers.js`
+15/15, `test-electron.js` 8/8 — all re-run after the fix. Renderer rebuilt
+(webpack success). Worker-level hold tests re-run and passing.

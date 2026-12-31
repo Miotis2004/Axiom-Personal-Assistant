@@ -84,6 +84,7 @@ def main():
     mode = "wake"  # wake | hold
     hold = []
     hold_limited = False
+    hold_discard = False
     hold_max_blocks = int(HOLD_MAX_SECONDS / BLOCK_SECONDS)
 
     # Wake-mode voice-activity state (same behaviour as before).
@@ -109,23 +110,42 @@ def main():
                     mode = "hold"
                     hold = []
                     hold_limited = False
+                    hold_discard = False
                     preroll.clear()
                     active = []
                     voiced = 0
                     quiet = 0
                 elif name == "hold-end" and mode == "hold":
                     mode = "transcribe"
+                    # Include audio still queued when the release command was
+                    # processed (captured up to — and right around — key-up).
+                    while True:
+                        try:
+                            hold.append(blocks.get_nowait())
+                        except queue.Empty:
+                            break
                     audio = (
                         np.frombuffer(b"".join(hold), dtype=np.int16).astype(np.float32) / 32768
                         if hold else None
                     )
                     hold = []
-                    text = transcribe(audio, vad_filter=False) if audio is not None and audio.size else ""
+                    text = ""
+                    if audio is not None and audio.size:
+                        try:
+                            text = transcribe(audio, vad_filter=False)
+                        except Exception as error:
+                            # A transcription failure must not kill the worker:
+                            # report it and return to wake mode.
+                            emit("error", f"Dictation transcription failed: {error}")
                     mode = "wake"
                     # Discard anything spoken after release.
                     flush_blocks()
-                    emit("hold-result", text)
-                elif name == "hold-cancel" and mode == "hold":
+                    if not hold_discard:
+                        emit("hold-result", text)
+                elif name == "hold-cancel":
+                    # Escape mid-hold (or mid-transcription) discards the
+                    # recording; wake mode resumes either way.
+                    hold_discard = True
                     mode = "wake"
                     hold = []
                     flush_blocks()
@@ -165,7 +185,12 @@ def main():
             quiet = 0 if loud else quiet + 1
             if quiet >= 12 or len(active) >= 240:
                 if voiced >= 4:
-                    text = transcribe(np.concatenate(active), vad_filter=True)
+                    try:
+                        text = transcribe(np.concatenate(active), vad_filter=True)
+                    except Exception as error:
+                        # Keep the worker alive: report and resume listening.
+                        text = ""
+                        emit("error", f"Speech recognition failed: {error}")
                     if text:
                         emit("result", text)
                 active = []

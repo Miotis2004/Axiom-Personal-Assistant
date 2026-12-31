@@ -76,6 +76,37 @@ function disableRecognition() {
 // than by the user enabling wake-word listening. The tray/wake state is not
 // changed by it, and the worker is stopped again when the hold finishes.
 let holdOwnsWorker = false;
+// True while the user has wake-word listening enabled. If the worker dies
+// (e.g. a crashed transcription in an older build), listening is restored
+// automatically instead of silently switching off.
+let listeningUserEnabled = false;
+let workerRestarts = 0;
+
+function startListeningWorker() {
+  listeningUserEnabled = true;
+  holdOwnsWorker = false; // the user took ownership by enabling listening
+  const handle = startRecognition(sendVoiceEvent, () => {
+    if (stopRecognition === handle) stopRecognition = null;
+    if (!listeningUserEnabled || holdOwnsWorker || stopRecognition !== null) return;
+    // The user's listening worker died: bring it back, bounded to avoid a
+    // crash loop, so wake-word listening survives worker failures.
+    if (workerRestarts < 3) {
+      workerRestarts += 1;
+      sendVoiceEvent({ kind: 'restart', text: 'Recognition worker stopped unexpectedly. Restoring listening…' });
+      setTimeout(() => {
+        if (listeningUserEnabled && !holdOwnsWorker && !stopRecognition) startListeningWorker();
+      }, 1000);
+    } else {
+      listeningUserEnabled = false;
+      sendVoiceEvent({
+        kind: 'listening-lost',
+        text: 'Listening stopped after repeated recognition worker failures. Enable listening again to retry.'
+      });
+    }
+  });
+  stopRecognition = handle;
+  return handle;
+}
 
 function ensureRecognitionWorker() {
   if (stopRecognition) return true;
@@ -103,8 +134,12 @@ function sendVoiceEvent(event) {
   voiceEventLog.push({ at: Date.now(), kind: event.kind, text: event.text || '' });
   // A worker started only for hold-to-dictate must not flip the tray's
   // listening state as if the user had enabled wake-word detection.
-  if (event.kind === 'ready' && !holdOwnsWorker) syncTrayListening(true);
+  if (event.kind === 'ready') {
+    workerRestarts = 0;
+    if (!holdOwnsWorker) syncTrayListening(true);
+  }
   if (event.kind === 'error') syncTrayListening(false);
+  if (event.kind === 'listening-lost') syncTrayListening(false);
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('speech-recognition', event);
   }
@@ -113,6 +148,7 @@ function sendVoiceEvent(event) {
 ipcMain.handle('set-speech-recognition', (event, enabled) => {
   if (event.sender !== mainWindow?.webContents) return false;
   if (!enabled) {
+    listeningUserEnabled = false;
     disableRecognition();
     holdOwnsWorker = false;
     syncTrayListening(false);
@@ -122,13 +158,8 @@ ipcMain.handle('set-speech-recognition', (event, enabled) => {
     sendVoiceEvent({ kind: 'error', text: 'Desktop microphone input currently requires Windows.' });
     return false;
   }
-  if (!stopRecognition) {
-    holdOwnsWorker = false; // the user took ownership by enabling listening
-    const handle = startRecognition(sendVoiceEvent, () => {
-      if (stopRecognition === handle) stopRecognition = null;
-    });
-    stopRecognition = handle;
-  }
+  if (!stopRecognition) startListeningWorker();
+  else listeningUserEnabled = true;
   return true;
 });
 
@@ -139,12 +170,25 @@ ipcMain.handle('set-speech-recognition', (event, enabled) => {
 // endpoint and short-utterance limit.
 // ---------------------------------------------------------------------------
 
-ipcMain.handle('dictate-start', (event) => {
+ipcMain.handle('dictate-start', async (event) => {
   if (event.sender !== mainWindow?.webContents) return { success: false, error: 'Unauthorized.' };
   if (process.platform !== 'win32') {
     return { success: false, error: 'Desktop microphone input currently requires Windows.' };
   }
   ensureRecognitionWorker();
+  const handle = stopRecognition;
+  // The worker only captures audio once its microphone stream is live.
+  // Waiting for 'ready' here means "Recording" always reflects real capture
+  // (a hold started during worker startup would otherwise record nothing).
+  if (!handle.isReady()) {
+    const ready = await handle.whenReady(120000);
+    if (!ready || stopRecognition !== handle) {
+      return {
+        success: false,
+        error: 'The recognition worker did not start capturing (microphone not ready).'
+      };
+    }
+  }
   const ok = stopRecognition.command({ cmd: 'hold-start' });
   return ok
     ? { success: true }
@@ -152,13 +196,21 @@ ipcMain.handle('dictate-start', (event) => {
 });
 
 ipcMain.handle('dictate-end', (event) => {
-  if (event.sender !== mainWindow?.webContents) return false;
-  return stopRecognition ? stopRecognition.command({ cmd: 'hold-end' }) : false;
+  if (event.sender !== mainWindow?.webContents) return { ok: false, error: 'Unauthorized.' };
+  if (!stopRecognition) {
+    return { ok: false, error: 'The recognition worker stopped before the recording could be finalized.' };
+  }
+  const ok = stopRecognition.command({ cmd: 'hold-end' });
+  return ok
+    ? { ok: true }
+    : { ok: false, error: 'The recognition worker is not accepting commands.' };
 });
 
 ipcMain.handle('dictate-cancel', (event) => {
-  if (event.sender !== mainWindow?.webContents) return false;
-  return stopRecognition ? stopRecognition.command({ cmd: 'hold-cancel' }) : false;
+  if (event.sender !== mainWindow?.webContents) return { ok: false, error: 'Unauthorized.' };
+  if (!stopRecognition) return { ok: true }; // nothing left to cancel
+  const ok = stopRecognition.command({ cmd: 'hold-cancel' });
+  return ok ? { ok: true } : { ok: false, error: 'The recognition worker is not accepting commands.' };
 });
 
 // Renderer signal that the hold interaction is fully over (result delivered
@@ -455,6 +507,185 @@ function createWindow() {
         out.voiceEvents = voiceEventLog.slice(-20);
         try { fs.writeFileSync(resultPath, JSON.stringify(out, null, 2)); } catch (_) {}
         console.error('VERIFY_DICTATION error:', e);
+      } finally {
+        app.isQuitting = true;
+        app.quit();
+      }
+    });
+  }
+
+  // Repro/verification hook for the "release submits nothing and listening
+  // turns off" bug: AXIOM_VERIFY_HOLD=1 enables wake listening FIRST (through
+  // the real UI control, like the user does), then holds Space with speech and
+  // a pause, releases, and records every worker event, dispatch, banner and
+  // listening-state change. Then verifies wake "briefing" and Escape cancel.
+  // Results: verify-hold-result.json
+  if (process.env.AXIOM_VERIFY_HOLD === '1') {
+    mainWindow.webContents.once('did-finish-load', async () => {
+      const fs = require('fs');
+      const { spawn } = require('child_process');
+      const resultPath = path.join(__dirname, '..', 'verify-hold-result.json');
+      const wc = mainWindow.webContents;
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const key = (type, keyCode) => wc.sendInputEvent({ type, keyCode });
+      const speakTts = (ssmlBody) => new Promise((resolve, reject) => {
+        const ps = `Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; ` +
+          `$s.SpeakSsml('<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="en-US">${ssmlBody}</speak>')`;
+        const child = spawn('powershell', ['-NoProfile', '-Command', ps], { windowsHide: true });
+        child.on('exit', resolve);
+        child.on('error', reject);
+      });
+      const waitFor = async (fn, timeoutMs, what) => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          if (await fn()) return true;
+          await sleep(250);
+        }
+        throw new Error(`timeout waiting for ${what}`);
+      };
+      const uiState = () => wc.executeJavaScript(`(() => {
+        const btn = document.querySelector('.dictation-banner');
+        const err = document.querySelector('.error-banner');
+        const listening = [...document.querySelectorAll('button')].some(b => /disable listening/i.test(b.textContent || ''));
+        return {
+          banner: btn ? (btn.textContent || '').trim() : null,
+          error: err ? (err.textContent || '').trim() : null,
+          listening
+        };
+      })()`);
+      const clickButton = (re) => wc.executeJavaScript(`(() => {
+        const btn = [...document.querySelectorAll('button')].find(b => new RegExp(${JSON.stringify(re.source)}, 'i').test(b.textContent || ''));
+        if (btn) { btn.click(); return true; }
+        return false;
+      })()`);
+      const out = { at: new Date().toISOString(), steps: {} };
+      try {
+        await sleep(2500);
+        await wc.executeJavaScript(`document.activeElement && document.activeElement.blur && document.activeElement.blur()`);
+
+        // --- Enable wake listening through the real UI control (user flow)
+        out.steps.enableClick = await clickButton(/enable listening/);
+        voiceEventLog.length = 0;
+        await waitFor(() => voiceEventLog.some((e) => e.kind === 'ready'), 240000, 'wake worker ready');
+        await sleep(500);
+        out.steps.beforeHold = await uiState();
+
+        // --- Hold Space, speak with a deliberate pause, release
+        const tts = speakTts(
+          'This is the first half of a dictated message with wake listening on.<break time="3s"/>and this is the second half after a pause.'
+        );
+        await sleep(600);
+        const releaseAt = Date.now();
+        key('keyDown', 'space');
+        await sleep(400);
+        out.steps.duringHold = await uiState();
+        await tts;
+        out.steps.justBeforeRelease = await uiState();
+        key('keyUp', 'space');
+        // Give the hold up to 90 s to produce a dispatch or an error.
+        const t0 = Date.now();
+        while (Date.now() - t0 < 90000) {
+          const s = await uiState();
+          if (dispatchLog.length > 0 || (s.error && !/listening/i.test(s.error))) break;
+          if (s.banner === null && s.listening && Date.now() - t0 > 20000) break;
+          await sleep(500);
+        }
+        out.steps.afterRelease = await uiState();
+        out.steps.afterReleaseVoiceEvents = voiceEventLog.slice(-12);
+        out.steps.dispatchCount = dispatchLog.length;
+        out.steps.dispatchedInput = dispatchLog.length ? dispatchLog[dispatchLog.length - 1].input : null;
+
+        // --- The dispatched message appears in the transcript drawer
+        await clickButton(/transcript/);
+        await sleep(600);
+        out.steps.transcriptUserText = await wc.executeJavaScript(
+          `(() => { const els = document.querySelectorAll('.transcript-drawer .message-user .message-text');
+             return els.length ? (els[els.length - 1].textContent || '').trim() : null; })()`
+        );
+        await clickButton(/transcript/); // close again
+
+        // --- Wake-word "briefing" works without touching controls.
+        // Mute AXIOM first: its reply to the dictated message must not be
+        // spoken into the mic (and would suppress wake results while playing).
+        await clickButton(/stop speaking/);
+        out.steps.muteClicked = await clickButton(/mute/);
+        await sleep(1200);
+        const wakeBefore = dispatchLog.length;
+        await speakTts('Hey Axiom, briefing');
+        let wakeOk = true;
+        try {
+          await waitFor(() => dispatchLog.length > wakeBefore, 20000, 'wake briefing dispatch');
+        } catch (_) { wakeOk = false; }
+        out.steps.wakeBriefing = {
+          ok: wakeOk,
+          input: dispatchLog.length > wakeBefore ? dispatchLog[dispatchLog.length - 1].input : null,
+          voiceEvents: voiceEventLog.slice(-8)
+        };
+        await clickButton(/mute/); // unmute
+
+        // --- Worker death mid-hold: error is surfaced and listening restored.
+        const readyCount = () => voiceEventLog.filter((e) => e.kind === 'ready').length;
+        const readyBeforeKill = readyCount();
+        key('keyDown', 'space');
+        await sleep(800);
+        await new Promise((resolve) => {
+          const ps = "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | " +
+            "Where-Object { $_.CommandLine -match 'whisper-recognition' } | " +
+            "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }";
+          const child = spawn('powershell', ['-NoProfile', '-Command', ps], { windowsHide: true });
+          child.on('exit', resolve);
+          child.on('error', resolve);
+        });
+        key('keyUp', 'space');
+        let workerDeath = { errorShown: null, listeningRestored: false };
+        try {
+          await waitFor(async () => (await uiState()).error !== null, 15000, 'worker-death error banner');
+          workerDeath.errorShown = (await uiState()).error;
+        } catch (_) { workerDeath.errorShown = null; }
+        try {
+          await waitFor(() => readyCount() > readyBeforeKill, 120000, 'listening restored (worker restarted)');
+          workerDeath.listeningRestored = true;
+        } catch (_) { workerDeath.listeningRestored = false; }
+        await sleep(500);
+        workerDeath.state = await uiState();
+        out.steps.workerDeath = workerDeath;
+
+        // --- Escape cancels a hold without sending
+        await sleep(1200); // let ignore-after-speech window pass
+        const preEscape = dispatchLog.length;
+        key('keyDown', 'space');
+        await sleep(1000);
+        const escDuring = await uiState();
+        key('keyDown', 'escape');
+        await sleep(400);
+        const escAfter = await uiState();
+        key('keyUp', 'space');
+        await sleep(2500);
+        out.steps.escape = {
+          bannerDuring: escDuring.banner,
+          bannerAfter: escAfter.banner,
+          dispatched: dispatchLog.length > preEscape,
+          state: await uiState()
+        };
+
+        out.pass =
+          out.steps.dispatchCount === 1 &&
+          /first half/i.test(out.steps.dispatchedInput || '') &&
+          /second half/i.test(out.steps.dispatchedInput || '') &&
+          out.steps.afterRelease.listening === true &&
+          out.steps.transcriptUserText === out.steps.dispatchedInput &&
+          out.steps.wakeBriefing.ok && /briefing/i.test(out.steps.wakeBriefing.input || '') &&
+          out.steps.workerDeath.errorShown !== null && out.steps.workerDeath.listeningRestored &&
+          out.steps.workerDeath.state.listening === true &&
+          out.steps.escape.bannerDuring !== null && out.steps.escape.bannerAfter === null &&
+          out.steps.escape.dispatched === false;
+        fs.writeFileSync(resultPath, JSON.stringify(out, null, 2));
+        console.log('VERIFY_HOLD:', JSON.stringify(out, null, 2));
+      } catch (e) {
+        out.error = String(e && e.stack || e);
+        out.voiceEvents = voiceEventLog.slice(-20);
+        try { fs.writeFileSync(resultPath, JSON.stringify(out, null, 2)); } catch (_) {}
+        console.error('VERIFY_HOLD error:', e);
       } finally {
         app.isQuitting = true;
         app.quit();
