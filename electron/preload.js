@@ -8,6 +8,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   stopSpeech: () => ipcRenderer.invoke('stop-speech'),
   showConsole: () => ipcRenderer.invoke('show-console'),
   setSpeechRecognition: (enabled) => ipcRenderer.invoke('set-speech-recognition', enabled),
+  // Hold-to-dictate (push-to-talk): start/end/cancel a hold recording and
+  // tell main the interaction is over (so a hold-only worker can be stopped).
+  dictateStart: () => ipcRenderer.invoke('dictate-start'),
+  dictateEnd: () => ipcRenderer.invoke('dictate-end'),
+  dictateCancel: () => ipcRenderer.invoke('dictate-cancel'),
+  dictateFinished: () => ipcRenderer.send('dictate-finished'),
   onSpeechRecognition: (callback) => {
     const listener = (_event, data) => callback(data);
     ipcRenderer.on('speech-recognition', listener);

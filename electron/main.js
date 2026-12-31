@@ -67,9 +67,27 @@ ipcMain.handle('show-console', (event) => {
 });
 
 function disableRecognition() {
-  const stop = stopRecognition;
+  const handle = stopRecognition;
   stopRecognition = null;
-  if (stop) stop();
+  if (handle) handle.stop();
+}
+
+// True when the recognition worker was started by hold-to-dictate rather
+// than by the user enabling wake-word listening. The tray/wake state is not
+// changed by it, and the worker is stopped again when the hold finishes.
+let holdOwnsWorker = false;
+
+function ensureRecognitionWorker() {
+  if (stopRecognition) return true;
+  holdOwnsWorker = true;
+  const handle = startRecognition(sendVoiceEvent, () => {
+    if (stopRecognition === handle) {
+      stopRecognition = null;
+      holdOwnsWorker = false;
+    }
+  });
+  stopRecognition = handle;
+  return true;
 }
 
 function syncTrayListening(enabled) {
@@ -77,8 +95,15 @@ function syncTrayListening(enabled) {
   if (item) item.checked = enabled;
 }
 
+// Timestamped log of recognition-worker events (used by the dictation
+// verification hook; negligible overhead in normal use).
+const voiceEventLog = [];
+
 function sendVoiceEvent(event) {
-  if (event.kind === 'ready') syncTrayListening(true);
+  voiceEventLog.push({ at: Date.now(), kind: event.kind, text: event.text || '' });
+  // A worker started only for hold-to-dictate must not flip the tray's
+  // listening state as if the user had enabled wake-word detection.
+  if (event.kind === 'ready' && !holdOwnsWorker) syncTrayListening(true);
   if (event.kind === 'error') syncTrayListening(false);
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('speech-recognition', event);
@@ -89,6 +114,7 @@ ipcMain.handle('set-speech-recognition', (event, enabled) => {
   if (event.sender !== mainWindow?.webContents) return false;
   if (!enabled) {
     disableRecognition();
+    holdOwnsWorker = false;
     syncTrayListening(false);
     return true;
   }
@@ -97,12 +123,54 @@ ipcMain.handle('set-speech-recognition', (event, enabled) => {
     return false;
   }
   if (!stopRecognition) {
-    const stop = startRecognition(sendVoiceEvent, () => {
-      if (stopRecognition === stop) stopRecognition = null;
+    holdOwnsWorker = false; // the user took ownership by enabling listening
+    const handle = startRecognition(sendVoiceEvent, () => {
+      if (stopRecognition === handle) stopRecognition = null;
     });
-    stopRecognition = stop;
+    stopRecognition = handle;
   }
   return true;
+});
+
+// ---------------------------------------------------------------------------
+// Hold-to-dictate (push-to-talk). The renderer decides WHEN to call these
+// (window focused, focus outside text fields/controls); the worker captures
+// the whole hold as one recording, bypassing the wake-word path's silence
+// endpoint and short-utterance limit.
+// ---------------------------------------------------------------------------
+
+ipcMain.handle('dictate-start', (event) => {
+  if (event.sender !== mainWindow?.webContents) return { success: false, error: 'Unauthorized.' };
+  if (process.platform !== 'win32') {
+    return { success: false, error: 'Desktop microphone input currently requires Windows.' };
+  }
+  ensureRecognitionWorker();
+  const ok = stopRecognition.command({ cmd: 'hold-start' });
+  return ok
+    ? { success: true }
+    : { success: false, error: 'The recognition worker is not accepting commands.' };
+});
+
+ipcMain.handle('dictate-end', (event) => {
+  if (event.sender !== mainWindow?.webContents) return false;
+  return stopRecognition ? stopRecognition.command({ cmd: 'hold-end' }) : false;
+});
+
+ipcMain.handle('dictate-cancel', (event) => {
+  if (event.sender !== mainWindow?.webContents) return false;
+  return stopRecognition ? stopRecognition.command({ cmd: 'hold-cancel' }) : false;
+});
+
+// Renderer signal that the hold interaction is fully over (result delivered
+// or cancelled). If the worker exists only for this hold, stop it so the
+// microphone is not left open and wake-word listening returns to its prior state.
+ipcMain.on('dictate-finished', (event) => {
+  if (event.sender !== mainWindow?.webContents) return;
+  if (holdOwnsWorker) {
+    disableRecognition();
+    holdOwnsWorker = false;
+    syncTrayListening(false);
+  }
 });
 
 function initServices() {
@@ -218,6 +286,182 @@ function createWindow() {
     });
   }
 
+  // Dev verification hook: with AXIOM_VERIFY_DICTATION=1 the app exercises
+  // hold-to-dictate end-to-end with REAL microphone audio (TTS played through
+  // the default output device, picked up by the default microphone):
+  //   A. hold Space, speak two halves separated by a 3 s pause, release
+  //      -> exactly one dispatch containing the full text, nothing before release
+  //   B. Escape mid-hold -> cancelled, nothing dispatched
+  //   C. window focus loss mid-hold -> cancelled, nothing dispatched
+  //   D. Space while the command input is focused -> no dictation
+  //   E. "Hey Axiom ..." wake-word command still works afterwards
+  // Results: verify-dictation-result.json / verify-dictation.png
+  if (process.env.AXIOM_VERIFY_DICTATION === '1') {
+    mainWindow.webContents.once('did-finish-load', async () => {
+      const fs = require('fs');
+      const { spawn } = require('child_process');
+      const resultPath = path.join(__dirname, '..', 'verify-dictation-result.json');
+      const pngPath = path.join(__dirname, '..', 'verify-dictation.png');
+      const wc = mainWindow.webContents;
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const dispatches = dispatchLog; // captured inside the dispatch-command handler
+      const banner = () => wc.executeJavaScript(
+        `(() => { const b = document.querySelector('.dictation-banner'); return b ? (b.textContent || '').trim() : null; })()`
+      );
+      const key = (type, keyCode) => wc.sendInputEvent({ type, keyCode });
+      const speakTts = (ssmlBody) => new Promise((resolve, reject) => {
+        const ps = `Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; ` +
+          `$s.SpeakSsml('<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="en-US">${ssmlBody}</speak>')`;
+        const child = spawn('powershell', ['-NoProfile', '-Command', ps], { windowsHide: true });
+        child.on('exit', resolve);
+        child.on('error', reject);
+      });
+      const waitFor = async (fn, timeoutMs, what) => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          if (await fn()) return true;
+          await sleep(300);
+        }
+        throw new Error(`timeout waiting for ${what}`);
+      };
+      const out = { at: new Date().toISOString(), scenarios: {} };
+      try {
+        await sleep(2500); // let React mount
+        await wc.executeJavaScript(`document.activeElement && document.activeElement.blur && document.activeElement.blur()`);
+
+        // Warm the recognition worker and wait until the mic stream is live.
+        voiceEventLog.length = 0;
+        ensureRecognitionWorker();
+        await waitFor(() => voiceEventLog.some((e) => e.kind === 'ready'), 240000, 'worker ready');
+        await sleep(300);
+
+        // --- Scenario A: hold with a 3 s pause, one message after release
+        const ttsA = speakTts(
+          'This is the first half of a long dictated prompt.<break time="3s"/>and this is the second half after a long pause.'
+        );
+        await sleep(600); // TTS warm-up (PowerShell + voice init)
+        key('keyDown', 'space');
+        await sleep(400);
+        out.scenarios.A = { bannerWhileHeld: await banner() };
+        await ttsA; // audio fully played
+        const releaseAt = Date.now();
+        key('keyUp', 'space');
+        await sleep(300);
+        out.scenarios.A.bannerAfterRelease = await banner();
+        await waitFor(() => dispatches.length >= 1, 180000, 'dictation dispatch');
+        out.scenarios.A.dispatchedInput = dispatches[0].input;
+        out.scenarios.A.dispatchedAfterRelease = dispatches[0].at >= releaseAt - 500;
+        await sleep(1500);
+        out.scenarios.A.dispatchCount = dispatches.length; // must stay 1
+
+        // --- Scenario B: Escape cancels
+        key('keyDown', 'space');
+        await sleep(1200);
+        out.scenarios.B = { bannerWhileHeld: await banner() };
+        key('keyDown', 'escape');
+        await sleep(400);
+        out.scenarios.B.bannerAfterEscape = await banner();
+        key('keyUp', 'space');
+        await sleep(2500);
+        out.scenarios.B.dispatchCount = dispatches.length; // still 1
+
+        // --- Scenario C: focus loss cancels
+        mainWindow.focus();
+        await sleep(500);
+        key('keyDown', 'space');
+        await sleep(800);
+        mainWindow.blur();
+        await sleep(700);
+        out.scenarios.C = { bannerAfterBlur: await banner() };
+        key('keyUp', 'space');
+        await sleep(2500);
+        out.scenarios.C.dispatchCount = dispatches.length; // still 1
+
+        // --- Scenario D: Space in the command input is a normal space
+        const focused = await wc.executeJavaScript(`(() => {
+          const i = document.querySelector('.command-input');
+          if (!i) return 'no-input';
+          i.focus();
+          return document.activeElement === i ? 'input' : 'not-focused';
+        })()`);
+        key('keyDown', 'space');
+        await sleep(600);
+        key('keyUp', 'space');
+        await sleep(400);
+        out.scenarios.D = { focus: focused, banner: await banner() }; // banner must be null
+        await wc.executeJavaScript(`document.activeElement && document.activeElement.blur && document.activeElement.blur()`);
+        await sleep(1500);
+        out.scenarios.D.dispatchCount = dispatches.length; // still 1
+
+        // --- Scenario E: wake-word flow still works after dictation
+        // (stop any reply speech from scenario A first: results are ignored
+        // while AXIOM is speaking)
+        await wc.executeJavaScript(`(() => {
+          const btn = [...document.querySelectorAll('button')].find(b => /stop speaking/i.test(b.textContent || ''));
+          if (btn) btn.click();
+          return !!btn;
+        })()`);
+        await sleep(500);
+        voiceEventLog.length = 0;
+        await wc.executeJavaScript(`(() => {
+          const btn = [...document.querySelectorAll('button')].find(b => /enable listening/i.test(b.textContent || ''));
+          if (btn) btn.click();
+          return !!btn;
+        })()`);
+        await waitFor(() => voiceEventLog.some((e) => e.kind === 'ready'), 240000, 'wake worker ready');
+        await sleep(500);
+        // The TTS voice may pause mid-phrase, letting the worker's VAD split
+        // the wake phrase into two utterances with a gap longer than the
+        // 5 s wake window. Retry a few times; one clean utterance suffices.
+        // Whisper may render "two plus two" as "2 plus 2".
+        const wakeRe = /what is (?:two plus two|2 plus 2)/i;
+        let wakeDispatch = null;
+        let attempts = 0;
+        for (attempts = 1; attempts <= 3 && !wakeDispatch; attempts++) {
+          await speakTts('Hey Axiom what is two plus two');
+          try {
+            await waitFor(
+              () => dispatchLog.some((d) => wakeRe.test(d.input)),
+              20000,
+              `wake-word dispatch (attempt ${attempts})`
+            );
+            wakeDispatch = dispatchLog.find((d) => wakeRe.test(d.input));
+          } catch (_) {
+            await sleep(1000);
+          }
+        }
+        out.scenarios.E = {
+          dispatchedInput: wakeDispatch ? wakeDispatch.input : null,
+          attempts: wakeDispatch ? attempts : 4,
+          dispatchCount: dispatchLog.length,
+          voiceEvents: voiceEventLog.slice(-10)
+        };
+
+        const img = await wc.capturePage();
+        fs.writeFileSync(pngPath, img.toPNG());
+        out.pass =
+          out.scenarios.A.dispatchCount === 1 && out.scenarios.A.dispatchedAfterRelease &&
+          /first half/i.test(out.scenarios.A.dispatchedInput || '') &&
+          /second half/i.test(out.scenarios.A.dispatchedInput || '') &&
+          out.scenarios.B.dispatchCount === 1 && out.scenarios.B.bannerAfterEscape === null &&
+          out.scenarios.C.dispatchCount === 1 && out.scenarios.C.bannerAfterBlur === null &&
+          out.scenarios.D.banner === null && out.scenarios.D.dispatchCount === 1 &&
+          /what is (?:two plus two|2 plus 2)/i.test(out.scenarios.E.dispatchedInput || '');
+        out.voiceEvents = voiceEventLog.slice(-20);
+        fs.writeFileSync(resultPath, JSON.stringify(out, null, 2));
+        console.log('VERIFY_DICTATION:', JSON.stringify(out, null, 2));
+      } catch (e) {
+        out.error = String(e && e.stack || e);
+        out.voiceEvents = voiceEventLog.slice(-20);
+        try { fs.writeFileSync(resultPath, JSON.stringify(out, null, 2)); } catch (_) {}
+        console.error('VERIFY_DICTATION error:', e);
+      } finally {
+        app.isQuitting = true;
+        app.quit();
+      }
+    });
+  }
+
   // Hide window instead of closing
   mainWindow.on('close', (e) => {
     if (!app.isQuitting) {
@@ -314,8 +558,12 @@ ipcMain.handle('get-app-version', () => {
   return app.getVersion();
 });
 
-// Command dispatch — the main entry point for all user input
+// Command dispatch — the main entry point for all user input.
+// dispatchLog records what the renderer submitted (used by the dictation
+// verification hook; negligible overhead in normal use).
+const dispatchLog = [];
 ipcMain.handle('dispatch-command', async (event, input) => {
+  dispatchLog.push({ at: Date.now(), input: String(input) });
   try {
     const result = await commandDispatcher.dispatch(input);
     return { success: true, result };

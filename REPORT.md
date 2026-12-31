@@ -543,3 +543,127 @@ Observed (`phase-b-requests.json`):
 - Phase A/B used real Strata HTTP calls and the real model deciding on its own what to save, but were driven by scripts (`e2e-agent-memory.js`), not the microphone; the dispatcher path is identical to typed input, and wake-word audio of these phrases is unverified.
 - The tool-calling behavior depends on the server/model honoring OpenAI-style function calling; it worked with the currently configured Strata model on this machine. If a future model ignores `tools`, the memory context block and typed commands still work.
 - Auto-capture (the background curator) remains a separate, toggle-gated feature and was left OFF; the model-driven tool path above is not gated by that toggle, per the requirement that AXIOM decide what is worth remembering on its own. Level 3 entries remain fully searchable, inspectable, editable and deletable in the Memory drawer.
+
+
+# Hold-Space Dictation — Verification Report
+
+## Scope
+
+Push-to-talk dictation for the AXIOM Desktop app: holding the Space bar (window
+focused, focus outside text fields / interactive controls) records the whole
+hold as ONE utterance and submits it exactly once on release, bypassing the
+wake-word path's silence endpoint (~600 ms), short-utterance rule and 12 s
+utterance cap. The existing wake-word flow is unchanged; there is no
+on-screen microphone button.
+
+## What changed
+
+- `electron/whisper-recognition.py` — added a stdin JSON command channel
+  (`hold-start` / `hold-end` / `hold-cancel`) and a hold mode: on
+  `hold-start` buffered (partial wake-word) audio is discarded and every
+  subsequent block accumulates into one buffer — no silence endpoint, no
+  240-block cap — up to `AXIOM_HOLD_MAX_SECONDS` (default 120 s), after which
+  a `hold-limit` event is emitted once and accumulation stops. On `hold-end`
+  the whole buffer is transcribed in one pass (VAD filter off) and emitted as
+  a single `hold-result` (possibly empty). Wake mode behaves exactly as before.
+- `electron/services/recognition.js` — worker stdin is now a pipe; the service
+  returns `{ stop, command }` so main can send hold commands.
+- `electron/main.js` — IPC `dictate-start` / `dictate-end` / `dictate-cancel`
+  (sender-checked) and `dictate-finished`. If the worker was not running, a
+  hold auto-starts it and marks it hold-owned: the tray listening state is not
+  touched and the worker is stopped when the hold finishes, so the microphone
+  is not left open. Hold events flow over the existing `speech-recognition`
+  channel. Also adds `AXIOM_VERIFY_DICTATION=1` verification hook plus
+  `voiceEventLog` / `dispatchLog` diagnostics.
+- `electron/preload.js` — exposes `dictateStart/End/Cancel/Finished`.
+- `src/hooks/useDesktopVoice.js` — window keydown/keyup/blur handling:
+  Space starts dictation only when not repeating and the event target is not
+  an input/textarea/select/button/link/contenteditable/role-control; Escape
+  cancels; window blur cancels; wake traffic is ignored during a hold;
+  `hold-result` submits the trimmed text through the normal command path
+  exactly once (empty recordings submit nothing); `speak()` is suppressed
+  while a hold session is active so AXIOM's own voice cannot be recorded.
+- `src/App.jsx` + `src/styles/axiom.css` — status banner:
+  "● Recording · release Space to send" while held, "Transcribing…" after
+  release, and a limit message when the recording cap is hit.
+
+## Verification with real microphone audio
+
+Audio path: Windows TTS (System.Speech) played through the default speakers
+(Focusrite USB Audio), captured by the default microphone (Logitech BRIO),
+transcribed by the local faster-whisper `base.en` worker. A loopback probe
+(`scripts/probe-mic-loopback.py`) confirmed strong capture (peak 0.94) before
+the feature tests. Key events were injected with Electron
+`webContents.sendInputEvent` (trusted Chromium key events delivered to the
+focused window), not physically pressed keys.
+
+### Worker-level (`scripts/test-hold-worker.py`, direct worker process)
+
+- **Pause test**: hold-start → speak first half → 3 s pause (> 600 ms silence
+  endpoint) → second half → hold-end. One `hold-result`: "This is the first
+  half of a long dictated prompt and this is the second half spoken after a
+  long pause" — the pause did not split or submit anything. PASS.
+- **Cap test (`--long`)**: ~15 s of speech in one hold — longer than the
+  wake path's 12 s / 240-block cap — captured and transcribed completely in
+  one result. PASS.
+- **Limit test (`--limit`, cap shrunk to 5 s via `AXIOM_HOLD_MAX_SECONDS`)**:
+  `hold-limit` announced once mid-hold ("Recording limit of 5 seconds
+  reached. Release Space to send what was captured, or press Escape to
+  discard."), then release still transcribed the captured portion. PASS.
+
+### App-level (`AXIOM_VERIFY_DICTATION=1`, real app + real mic; results in
+`verify-dictation-result.json`, screenshot `verify-dictation.png`)
+
+- **A — hold, pause, release**: Space held via injected key event; TTS spoke
+  two halves separated by a 3 s pause; banner showed "● Recording · release
+  Space to send" while held and "Transcribing…" after release. Exactly ONE
+  dispatch, timestamped after release, containing both halves: "This is the
+  first half of a long dictated prompt. And this is the second half after a
+  long pause." Nothing was submitted during the hold. PASS.
+- **B — Escape mid-hold**: recording cancelled, banner cleared, zero
+  additional dispatches. PASS.
+- **C — window focus loss mid-hold** (`mainWindow.blur()`): recording
+  cancelled, zero additional dispatches. PASS.
+- **D — Space in the command input** (`.command-input` focused): no
+  dictation started (no banner), no dispatch — normal typing preserved. PASS.
+- **E — wake word afterwards**: with listening re-enabled, spoken
+  "Hey Axiom what is two plus two" was recognized as one utterance and
+  dispatched as "what is 2 plus 2?" — the wake-word flow works after
+  dictation. PASS.
+- Final hook verdict: `"pass": true`.
+
+### Bugs found and fixed during verification
+
+- The first app run exposed a real renderer bug: releasing Space cleared the
+  "dictating" flag, so the arriving `hold-result` was discarded and nothing
+  was ever submitted. Split into `holdSession` (start → result/cancel) and
+  `holding` (physical key state); re-verified end-to-end afterwards.
+- Worker hold mode initially concatenated raw byte blocks with
+  `np.concatenate` (zero-dimensional error); fixed to
+  `np.frombuffer(b"".join(hold))` before the passing runs above.
+
+## Test results
+
+- `npx electron test-memory.js` — 57/57 pass.
+- Regressions: `test-timer-parsing.js` 10/10, `test-named-timers.js` 15/15,
+  `test-electron.js` 8/8 — all re-run after the final changes.
+- `npm run build` — webpack compiled successfully.
+
+## Method disclosure
+
+- The microphone path is real (mic hardware → faster-whisper), but the
+  spoken audio was synthesized TTS played through the machine's speakers and
+  picked up by the Logitech BRIO microphone — not a human voice. Whisper
+  transcribed it correctly in every run, but human-acoustic robustness
+  (accents, disfluencies, background noise) is unverified.
+- Key events were injected via `sendInputEvent` (trusted events through the
+  Chromium input pipeline into the focused window), not physically pressed
+  keys. OS-level global-hotkey behavior outside the focused window is out of
+  scope by design: the shortcut is scoped to the focused AXIOM window.
+- The 120 s default recording limit was exercised at a 5 s override; the
+  default value itself was not held for two minutes live.
+- Observed side note (pre-existing, not introduced here): with wake-word
+  listening on, AXIOM's spoken replies can be picked up by the microphone
+  and transcribed as new utterances; the renderer ignores results while it
+  is speaking (800 ms grace), but long replies can still leak through. This
+  behavior predates dictation and was not changed.

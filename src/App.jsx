@@ -198,6 +198,14 @@ function App() {
 
       {voice.voiceError && <div className="error-banner" role="status">{voice.voiceError}</div>}
 
+      {voice.dictation && (
+        <div className={`dictation-banner dictation-banner--${voice.dictation}`} role="status">
+          {voice.dictation === 'recording' && '● Recording · release Space to send'}
+          {voice.dictation === 'limit' && '⏱ Recording limit reached — release Space to send what was captured, or press Escape to discard'}
+          {voice.dictation === 'transcribing' && 'Transcribing…'}
+        </div>
+      )}
+
       {error && (
         <div className="error-banner" onClick={() => setError(null)}>
           ⚠️ {error} <span className="dismiss">✕</span>

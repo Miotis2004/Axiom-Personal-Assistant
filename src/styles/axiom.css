@@ -79,6 +79,39 @@ body {
   opacity: 1;
 }
 
+.dictation-banner {
+  padding: 8px 24px;
+  font-family: 'Courier New', monospace;
+  font-size: 0.8rem;
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid transparent;
+}
+
+.dictation-banner--recording {
+  background: rgba(248, 81, 73, 0.12);
+  border-bottom-color: var(--red);
+  color: var(--red);
+  animation: dictation-pulse 1.2s ease-in-out infinite;
+}
+
+.dictation-banner--limit {
+  background: rgba(210, 153, 34, 0.15);
+  border-bottom-color: var(--yellow, #d29922);
+  color: var(--yellow, #d29922);
+}
+
+.dictation-banner--transcribing {
+  background: rgba(56, 139, 253, 0.12);
+  border-bottom-color: var(--blue, #388bfd);
+  color: var(--blue, #388bfd);
+}
+
+@keyframes dictation-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
 .console-header h1 {
   font-family: 'Courier New', monospace;
   font-size: 1.5rem;

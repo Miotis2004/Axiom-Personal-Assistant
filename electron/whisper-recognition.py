@@ -1,41 +1,34 @@
-"""Local AXIOM microphone worker. Emit one JSON line per final transcript."""
+"""Local AXIOM microphone worker. Emit one JSON line per final transcript.
+
+Two modes, controlled by JSON commands on stdin (one per line):
+
+  {"cmd": "hold-start"}   begin hold-to-dictate: discard queued audio, then
+                          capture ALL microphone audio as ONE recording.
+                          No silence endpoint, no short-utterance limit, no
+                          12-second cap (up to HOLD_MAX_SECONDS).
+  {"cmd": "hold-end"}     finish the hold: transcribe the entire recording in
+                          one pass and emit {"kind": "hold-result", "text": ...}
+                          (text may be empty; the caller decides what to do).
+  {"cmd": "hold-cancel"}  discard the recording; wake mode resumes.
+
+In the default wake mode the behaviour is unchanged: voice-activity-split
+utterances are transcribed and emitted as {"kind": "result", ...} lines for
+the wake-word flow.
+"""
 
 import json
 import os
 import queue
+import sys
+import threading
 from collections import deque
+
+HOLD_MAX_SECONDS = int(os.environ.get("AXIOM_HOLD_MAX_SECONDS", "120"))
+BLOCK_SECONDS = 0.05  # blocksize 800 samples @ 16 kHz
 
 
 def emit(kind, text=""):
     print(json.dumps({"kind": kind, "text": text}), flush=True)
-
-
-def utterances(blocks, np, threshold):
-    preroll = deque(maxlen=6)
-    active = []
-    voiced = 0
-    quiet = 0
-    while True:
-        block = blocks.get()
-        signal = np.frombuffer(block, dtype=np.int16).astype(np.float32) / 32768
-        loud = float(np.sqrt(np.mean(signal * signal))) >= threshold
-        if not active:
-            preroll.append(signal)
-            if loud:
-                active = list(preroll)
-                preroll.clear()
-                voiced = 1
-                quiet = 0
-            continue
-        active.append(signal)
-        voiced += int(loud)
-        quiet = 0 if loud else quiet + 1
-        if quiet >= 12 or len(active) >= 240:
-            if voiced >= 4:
-                yield np.concatenate(active)
-            active = []
-            voiced = 0
-            quiet = 0
 
 
 def main():
@@ -52,6 +45,7 @@ def main():
     if not 0 < threshold < 1:
         raise ValueError("AXIOM_WHISPER_THRESHOLD must be between 0 and 1.")
     blocks = queue.Queue(maxsize=250)
+    commands = queue.Queue()
 
     def capture(data, _frames, _time, _status):
         try:
@@ -59,19 +53,124 @@ def main():
         except queue.Full:
             pass
 
+    def command_reader():
+        for line in sys.stdin:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                commands.put(json.loads(line))
+            except Exception:
+                pass
+
+    threading.Thread(target=command_reader, daemon=True).start()
+
+    def flush_blocks():
+        while True:
+            try:
+                blocks.get_nowait()
+            except queue.Empty:
+                return
+
+    def transcribe(audio, vad_filter):
+        segments, _ = model.transcribe(
+            audio, language="en", beam_size=3,
+            condition_on_previous_text=False,
+            hotwords="Axiom",
+            vad_filter=vad_filter,
+        )
+        return " ".join(segment.text.strip() for segment in segments).strip()
+
+    mode = "wake"  # wake | hold
+    hold = []
+    hold_limited = False
+    hold_max_blocks = int(HOLD_MAX_SECONDS / BLOCK_SECONDS)
+
+    # Wake-mode voice-activity state (same behaviour as before).
+    preroll = deque(maxlen=6)
+    active = []
+    voiced = 0
+    quiet = 0
+
     with sd.RawInputStream(samplerate=16000, blocksize=800, channels=1,
                            dtype="int16", callback=capture):
         emit("ready")
-        for audio in utterances(blocks, np, threshold):
-            segments, _ = model.transcribe(
-                audio, language="en", beam_size=3,
-                condition_on_previous_text=False,
-                hotwords="Axiom",
-                vad_filter=True,
-            )
-            text = " ".join(segment.text.strip() for segment in segments).strip()
-            if text:
-                emit("result", text)
+        while True:
+            try:
+                cmd = commands.get(timeout=0.02)
+            except queue.Empty:
+                cmd = None
+
+            if cmd is not None:
+                name = cmd.get("cmd")
+                if name == "hold-start" and mode == "wake":
+                    # Discard partial wake-word audio buffered before the hold.
+                    flush_blocks()
+                    mode = "hold"
+                    hold = []
+                    hold_limited = False
+                    preroll.clear()
+                    active = []
+                    voiced = 0
+                    quiet = 0
+                elif name == "hold-end" and mode == "hold":
+                    mode = "transcribe"
+                    audio = (
+                        np.frombuffer(b"".join(hold), dtype=np.int16).astype(np.float32) / 32768
+                        if hold else None
+                    )
+                    hold = []
+                    text = transcribe(audio, vad_filter=False) if audio is not None and audio.size else ""
+                    mode = "wake"
+                    # Discard anything spoken after release.
+                    flush_blocks()
+                    emit("hold-result", text)
+                elif name == "hold-cancel" and mode == "hold":
+                    mode = "wake"
+                    hold = []
+                    flush_blocks()
+                    emit("hold-cancelled")
+                continue
+
+            try:
+                block = blocks.get(timeout=0.02)
+            except queue.Empty:
+                continue
+
+            if mode == "hold":
+                if len(hold) < hold_max_blocks:
+                    hold.append(block)
+                elif not hold_limited:
+                    hold_limited = True
+                    emit("hold-limit",
+                         f"Recording limit of {HOLD_MAX_SECONDS} seconds reached. "
+                         "Release Space to send what was captured, or press Escape to discard.")
+                continue
+
+            if mode != "wake":
+                continue
+
+            signal = np.frombuffer(block, dtype=np.int16).astype(np.float32) / 32768
+            loud = float(np.sqrt(np.mean(signal * signal))) >= threshold
+            if not active:
+                preroll.append(signal)
+                if loud:
+                    active = list(preroll)
+                    preroll.clear()
+                    voiced = 1
+                    quiet = 0
+                continue
+            active.append(signal)
+            voiced += int(loud)
+            quiet = 0 if loud else quiet + 1
+            if quiet >= 12 or len(active) >= 240:
+                if voiced >= 4:
+                    text = transcribe(np.concatenate(active), vad_filter=True)
+                    if text:
+                        emit("result", text)
+                active = []
+                voiced = 0
+                quiet = 0
 
 
 if __name__ == "__main__":

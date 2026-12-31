@@ -8,12 +8,13 @@ module.exports = function startRecognition(send, ended) {
     .replace(/app\.asar([/\\])/, 'app.asar.unpacked$1');
   const child = spawn(executable, ['-u', script], {
     windowsHide: true,
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: ['pipe', 'pipe', 'pipe'],
     env: { ...process.env, PYTHONIOENCODING: 'utf-8' }
   });
   let stopped = false;
   let reportedError = false;
   let diagnostic = '';
+  child.stdin.on('error', () => {});
   const lines = createInterface({ input: child.stdout });
   lines.on('line', (line) => {
     if (stopped) return;
@@ -38,9 +39,23 @@ module.exports = function startRecognition(send, ended) {
     }
     ended();
   });
-  return () => {
+  /**
+   * Send a control command to the worker (e.g. {cmd:'hold-start'}).
+   * Returns false when the worker is gone or stdin is not writable.
+   */
+  const command = (cmd) => {
+    if (stopped || !child.stdin.writable) return false;
+    try {
+      child.stdin.write(`${JSON.stringify(cmd)}\n`);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const stop = () => {
     stopped = true;
     lines.close();
     child.kill();
   };
+  return { stop, command };
 };

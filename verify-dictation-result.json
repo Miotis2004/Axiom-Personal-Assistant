@@ -1,0 +1,56 @@
+{
+  "at": "2026-12-31T18:12:18.821Z",
+  "scenarios": {
+    "A": {
+      "bannerWhileHeld": "● Recording · release Space to send",
+      "bannerAfterRelease": "Transcribing…",
+      "dispatchedInput": "This is the first half of a long dictated prompt. And this is the second half after a long pause.",
+      "dispatchedAfterRelease": true,
+      "dispatchCount": 1
+    },
+    "B": {
+      "bannerWhileHeld": "● Recording · release Space to send",
+      "bannerAfterEscape": null,
+      "dispatchCount": 1
+    },
+    "C": {
+      "bannerAfterBlur": null,
+      "dispatchCount": 1
+    },
+    "D": {
+      "focus": "input",
+      "banner": null,
+      "dispatchCount": 1
+    },
+    "E": {
+      "dispatchedInput": "what is 2 plus 2?",
+      "attempts": 2,
+      "dispatchCount": 2,
+      "voiceEvents": [
+        {
+          "at": 1798740769976,
+          "kind": "ready",
+          "text": ""
+        },
+        {
+          "at": 1798740774784,
+          "kind": "result",
+          "text": "Hey Axiom what is 2 plus 2?"
+        }
+      ]
+    }
+  },
+  "pass": true,
+  "voiceEvents": [
+    {
+      "at": 1798740769976,
+      "kind": "ready",
+      "text": ""
+    },
+    {
+      "at": 1798740774784,
+      "kind": "result",
+      "text": "Hey Axiom what is 2 plus 2?"
+    }
+  ]
+}

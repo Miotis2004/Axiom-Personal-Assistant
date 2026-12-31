@@ -43,6 +43,7 @@ The desktop app appears in your system tray (Windows) or menu bar (macOS). Right
 ### Core Capabilities
 
 - **Voice Control**: Wake-word activation ("Axiom" / "Hey Axiom") with continuous recognition
+- **Hold-Space Dictation**: Hold the Space bar (window focused, focus outside text fields) to record; release to send. The whole hold is transcribed as one message — pauses don't split or submit it. Escape or switching windows cancels.
 - **Command Engine**: Timers, notes, calculations, activity log — all work offline
 - **Three-Level Persistent Memory**: Pinned facts, user-requested memories, and agent-captured memories in a local SQLite database with full-text search
 - **Conversational AI**: Optional integration with Strata LLM backend (Qwen4)
@@ -63,6 +64,27 @@ Say "Axiom" followed by any of these commands:
 - `help` — Show command list
 
 You can also type commands in the input field at the bottom of the window.
+
+### Hold-Space Dictation (Desktop)
+
+With the AXIOM window focused, **hold the Space bar** anywhere outside a text
+field or interactive control to dictate:
+
+- While held, the banner shows "Recording · release Space to send".
+- The entire hold is captured as **one** recording — pausing to think does not
+  split the utterance or submit anything early (unlike the wake-word path).
+- On release, the full recording is transcribed locally (Whisper) and the
+  resulting text is sent exactly once through the normal command path.
+  Empty recordings send nothing.
+- **Escape** or switching away from the window cancels the recording.
+- If the recording limit is reached, a banner tells you to release Space to
+  send what was captured, or press Escape to discard.
+- Spaces typed inside the command input (or any text field/button) behave
+  normally — the shortcut only fires when focus is outside interactive
+  elements.
+- Dictation works even when wake-word listening is off; if listening was on,
+  it resumes automatically after the hold. AXIOM's own voice output is kept
+  out of the recording.
 
 ## Persistent Memory
 
