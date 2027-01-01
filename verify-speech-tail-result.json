@@ -1,0 +1,48 @@
+{
+  "at": "2026-12-31T20:32:36.834Z",
+  "steps": {
+    "voice": "bf_emma",
+    "enableListening": true,
+    "workerReadyAt": 1798749161207,
+    "recorderStart": 1798749161214,
+    "shortReplyClicked": true,
+    "shortReply": {
+      "clickAt": 1798749161214,
+      "speakingShownAt": 1798749161227,
+      "endedAt": 1798749170819,
+      "totalMs": 9605
+    },
+    "wakeAfterShortReply": {
+      "workerAlive": true,
+      "listeningEnabled": true
+    },
+    "disableClicked": true,
+    "disableWorkerGone": true,
+    "longReply": {
+      "startedAt": 1798749171836,
+      "endedAt": 1798749185437,
+      "ok": true,
+      "durationMs": 13601
+    },
+    "stopRealClickAt": 1798749185437,
+    "stopReplyClicked": true,
+    "stopSpeakingClicked": true,
+    "stopReal": {
+      "buttonGone": true,
+      "speechProcessNull": true
+    },
+    "stopProofClickAt": 1798749192366,
+    "stopProof": {
+      "promiseResolved": true,
+      "ok": false
+    },
+    "reenableClicked": true,
+    "wakeRearmed": {
+      "readyAfterReenable": true,
+      "workerAlive": true
+    },
+    "recorderExit": 0,
+    "recorderWav": "C:\\DEV2\\Axiom-Personal-Assistant\\artifacts\\kokoro-clip\\app-verify-rec2.wav"
+  },
+  "pass": true
+}

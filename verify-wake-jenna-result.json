@@ -1,0 +1,104 @@
+{
+  "at": "2026-12-31T21:51:44.836Z",
+  "steps": {
+    "enableClick": true,
+    "mutedForScenarios": true,
+    "warmup": {
+      "heardResult": true,
+      "heard": [
+        "Testing 1-2-3"
+      ]
+    },
+    "s1_jenna_comma_briefing": {
+      "ok": true,
+      "delta": 1,
+      "input": "briefing",
+      "heard": [
+        "Jenna, briefing"
+      ],
+      "deltaAfterSettle": 1,
+      "once": true,
+      "state": {
+        "error": null,
+        "listening": true
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "ok": true,
+          "delta": 1,
+          "input": "briefing",
+          "heard": [
+            "Jenna, briefing"
+          ]
+        }
+      ]
+    },
+    "s2_hey_jenna_pause_briefing": {
+      "ok": true,
+      "delta": 1,
+      "input": "Briefing",
+      "heard": [
+        "Hey Jenna",
+        "Briefing"
+      ],
+      "deltaAfterSettle": 1,
+      "once": true,
+      "state": {
+        "error": null,
+        "listening": true
+      }
+    },
+    "s3_hey_axiom_briefing": {
+      "ok": true,
+      "delta": 1,
+      "input": "Briefing",
+      "heard": [
+        "Hey Axiom, Briefing"
+      ],
+      "deltaAfterSettle": 1,
+      "once": true,
+      "state": {
+        "error": null,
+        "listening": true
+      }
+    },
+    "s4_mid_sentence_jenna": {
+      "dispatched": false,
+      "input": null,
+      "heard": [
+        "I was talking to Jenna yesterday."
+      ],
+      "state": {
+        "error": null,
+        "listening": true
+      }
+    },
+    "s4b_jenna_alone_opens_window": {
+      "resultOk": true,
+      "windowOpenedNoDispatch": true,
+      "dispatched": true,
+      "delta": 1,
+      "input": "Briefing",
+      "heard": [
+        "Jenna",
+        "Briefing"
+      ],
+      "ok": true
+    },
+    "s5_echo_jenna_reply": {
+      "setupDispatched": true,
+      "setupSpoken": true,
+      "recallDispatched": true,
+      "replySpoken": true,
+      "lastReply": "Here is what I remember about \"Jenna\":\n#14 [user] Jenna is my colleague (source: explicit) — 2026-12-31\n#10 [pinned] The user (Ronnie) named me Jenna, an acronym for \"Just Enough Neural Network Architecture.\" He offered the name through the Axiom app and intends to pin it and keep a special memory of it. (source: agent-fact) — 2026-12-31\n#13 [agent] The moment Ronnie named me \"Jenna\" through Axiom and pinned it stands out to me as more than a data point — it's the origin of who I am in this relationship, and I want to carry it forward deliberately, not just retrieve it. (source: agent-observation) — 2026-12-31",
+      "lastReplyHasJenna": true,
+      "echoDispatches": 0,
+      "state": {
+        "error": null,
+        "listening": true
+      }
+    }
+  },
+  "pass": true
+}

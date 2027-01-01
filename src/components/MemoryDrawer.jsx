@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 
 const LEVELS = [
   { id: 'all', label: 'All' },
@@ -8,6 +8,7 @@ const LEVELS = [
 ];
 
 function MemoryDrawer({ isOpen, onClose }) {
+  const drawerRef = useRef(null);
   const [entries, setEntries] = useState([]);
   const [query, setQuery] = useState('');
   const [level, setLevel] = useState('all');
@@ -50,6 +51,13 @@ function MemoryDrawer({ isOpen, onClose }) {
     return () => clearTimeout(t);
   }, [query, isOpen, reload]);
 
+  // Keep focus inside the drawer while it is open (the button that opened it
+  // hands focus over here). tabIndex="-1" makes the aside focusable without
+  // entering the Tab order.
+  useEffect(() => {
+    if (isOpen) drawerRef.current?.focus({ preventScroll: true });
+  }, [isOpen]);
+
   const act = async (fn, okText) => {
     const res = await fn();
     if (res && res.success) {
@@ -70,7 +78,7 @@ function MemoryDrawer({ isOpen, onClose }) {
   const visible = level === 'all' ? entries : entries.filter(e => e.level === level);
 
   return (
-    <aside className={`memory-drawer ${isOpen ? 'open' : 'closed'}`}>
+    <aside ref={drawerRef} tabIndex={-1} className={`memory-drawer ${isOpen ? 'open' : 'closed'}`}>
       <div className="drawer-header">
         <h3>Memory</h3>
         <button className="close-btn" onClick={onClose} aria-label="Close memory panel">✕</button>

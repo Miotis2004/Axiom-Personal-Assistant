@@ -1,0 +1,105 @@
+{
+  "at": "2026-12-31T21:39:09.378Z",
+  "steps": {
+    "enableClick": true,
+    "mutedForScenarios": true,
+    "warmup": {
+      "heardResult": true,
+      "heard": [
+        "Testing 1-2-3"
+      ]
+    },
+    "s1_jenna_comma_briefing": {
+      "ok": true,
+      "delta": 1,
+      "input": "Briefing",
+      "heard": [
+        "Jenna, Briefing"
+      ],
+      "deltaAfterSettle": 1,
+      "once": true,
+      "state": {
+        "error": null,
+        "listening": true
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "ok": true,
+          "delta": 1,
+          "input": "Briefing",
+          "heard": [
+            "Jenna, Briefing"
+          ]
+        }
+      ]
+    },
+    "s2_hey_jenna_pause_briefing": {
+      "ok": true,
+      "delta": 1,
+      "input": "and I'll see you in the next one.",
+      "heard": [
+        "joke a priest in a rabbit",
+        "Hey Jenna",
+        "and I'll see you in the next one."
+      ],
+      "deltaAfterSettle": 1,
+      "once": true,
+      "state": {
+        "error": null,
+        "listening": true
+      }
+    },
+    "s3_hey_axiom_briefing": {
+      "ok": true,
+      "delta": 1,
+      "input": "Briefing!",
+      "heard": [
+        "Hey Axiom, Briefing!"
+      ],
+      "deltaAfterSettle": 1,
+      "once": true,
+      "state": {
+        "error": null,
+        "listening": true
+      }
+    },
+    "s4_mid_sentence_jenna": {
+      "dispatched": false,
+      "input": null,
+      "heard": [
+        "I was talking to Jenna yesterday."
+      ],
+      "state": {
+        "error": null,
+        "listening": true
+      }
+    },
+    "s4b_jenna_alone_opens_window": {
+      "resultOk": true,
+      "windowOpenedNoDispatch": true,
+      "dispatched": true,
+      "delta": 1,
+      "input": "Briefing",
+      "heard": [
+        "Jenna",
+        "Briefing"
+      ],
+      "ok": true
+    },
+    "s5_echo_jenna_reply": {
+      "setupDispatched": true,
+      "setupSpoken": true,
+      "recallDispatched": true,
+      "replySpoken": true,
+      "lastReply": "See you, Ronnie. Take care. 👋",
+      "lastReplyHasJenna": false,
+      "echoDispatches": 0,
+      "state": {
+        "error": null,
+        "listening": true
+      }
+    }
+  },
+  "pass": false
+}

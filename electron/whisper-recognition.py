@@ -76,7 +76,13 @@ def main():
         segments, _ = model.transcribe(
             audio, language="en", beam_size=3,
             condition_on_previous_text=False,
-            hotwords="Axiom",
+            # Hotword order matters. faster-whisper feeds these to the decoder as
+            # "previous text" conditioning, and the literal string "Axiom, Jenna"
+            # makes base.en mishear a leading "Jenna" as "Genna" — or drop it
+            # entirely ("Jenna, what time is it" -> "What time is it?"). Putting
+            # "Jenna" FIRST avoids the artifact (verified 9/9 on clean audio);
+            # do not reorder to "Axiom, Jenna".
+            hotwords="Jenna, Axiom",
             vad_filter=vad_filter,
         )
         return " ".join(segment.text.strip() for segment in segments).strip()

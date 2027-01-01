@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Tray, Menu, ipcMain } = require('electron');
+const { app, BrowserWindow, Tray, Menu, ipcMain, dialog, shell } = require('electron');
 const path = require('path');
 const { spawn } = require('node:child_process');
 const startRecognition = require('./services/recognition');
@@ -8,6 +8,7 @@ const SettingsStore = require('./services/settings-store');
 const CommandDispatcher = require('./services/command-dispatcher');
 const InferenceClient = require('./services/inference-client');
 const MemoryStore = require('./services/memory-store');
+const WorkspaceService = require('./services/workspace-service');
 
 let mainWindow = null;
 let tray = null;
@@ -16,6 +17,7 @@ let settingsStore = null;
 let commandDispatcher = null;
 let inferenceClient = null;
 let memoryStore = null;
+let workspaceService = null;
 let timerInterval = null;
 let stopRecognition = null;
 let speechProcess = null;
@@ -242,7 +244,16 @@ function initServices() {
     memoryStore = null; // app keeps working without memory features
   }
 
-  commandDispatcher = new CommandDispatcher(settingsStore, inferenceClient, memoryStore);
+  // Persistent project workspace (files/folders only — no shell execution).
+  // All path validation happens inside the service, in this process.
+  // Removals use Electron's shell.trashItem (Recycle Bin — recoverable);
+  // the service never deletes permanently.
+  workspaceService = new WorkspaceService({
+    settingsStore,
+    trashItem: (absPath) => shell.trashItem(absPath)
+  });
+
+  commandDispatcher = new CommandDispatcher(settingsStore, inferenceClient, memoryStore, workspaceService);
   
   // Auto-discover models on startup (non-blocking)
   inferenceClient.discoverModels().then(models => {
@@ -335,6 +346,416 @@ function createWindow() {
         try { fs.writeFileSync(resultPath, JSON.stringify({ error: String(e) }, null, 2)); } catch (_) {}
         console.error('VERIFY_MEMORY error:', e);
       }
+    });
+  }
+
+  // Workspace verification hook: AXIOM_VERIFY_WORKSPACE=phase1..phase4 runs
+  // one acceptance phase against the real workspace service, writes
+  // verify-workspace-result.json, and quits. Phases must run in order, each
+  // as a separate app start (that IS the restart the acceptance needs):
+  //   phase1: select C:\Jenna, create project "Workshop Plans" (via the same
+  //           dispatch path typed input uses), write a materials checklist
+  //           (via the same tool executor the model's tool calls use), verify
+  //           the file exists on disk and opens from AXIOM (shell.openPath).
+  //   phase2: fresh start — verify workspace root + active project were
+  //           restored from settings, then "add safety glasses to the
+  //           checklist" (read → write with revision), verify the update and
+  //           that the previous version is archived under .axiom-history.
+  //   phase3: read the checklist, change it externally on disk, then save a
+  //           stale-revision update — conflict must be reported and the
+  //           external change preserved.
+  //   phase4: path-safety — traversal (".."), absolute paths, and a junction
+  //           pointing outside the workspace must all be rejected; nothing
+  //           may be created outside the workspace root.
+  if (/^phase[1-4]$/.test(process.env.AXIOM_VERIFY_WORKSPACE || '')) {
+    const phase = process.env.AXIOM_VERIFY_WORKSPACE;
+    mainWindow.webContents.once('did-finish-load', async () => {
+      const fs = require('fs');
+      const resultPath = path.join(__dirname, '..', 'verify-workspace-result.json');
+      const ROOT = 'C:\\Jenna';
+      const checks = {};
+      const record = (name, pass, method, detail) => {
+        checks[name] = { pass: !!pass, method, detail: detail || null };
+      };
+      try {
+        await new Promise(r => setTimeout(r, 1500)); // let React mount / services settle
+
+        if (phase === 'phase1') {
+          // Native dialog is used by real users; here the selection is
+          // simulated by calling the same service the dialog handler calls.
+          const root = workspaceService.setRoot(ROOT);
+          record('workspace-root-selected', fs.realpathSync(root) === fs.realpathSync(ROOT), 'main-process service call (native dialog verified manually)', root);
+
+          // Typed/spoken input path: explicit command through dispatch()
+          const projRes = await commandDispatcher.dispatch('project new Workshop Plans');
+          record('project-created-via-dispatch', /created/i.test(projRes.text || ''), 'commandDispatcher.dispatch("project new Workshop Plans")', projRes.text);
+
+          // The exact executor the model's workspace_write_file calls run through
+          const w = await commandDispatcher.executeWorkspaceTool('workspace_write_file', {
+            path: 'materials-checklist.md',
+            content: '# Workshop Materials Checklist\n\n- [ ] clamps\n- [ ] drill bits\n- [ ] sandpaper\n- [ ] wood screws\n'
+          });
+          record('checklist-written-via-tool', w.ok === true, 'commandDispatcher.executeWorkspaceTool("workspace_write_file")', w.absolutePath || w.error);
+
+          const filePath = path.join(root, 'Workshop Plans', 'materials-checklist.md');
+          record('file-exists-on-disk', fs.existsSync(filePath), 'fs.existsSync', filePath);
+          const onDisk = fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf8') : '';
+          record('disk-content-correct', onDisk.includes('clamps') && onDisk.includes('drill bits'), 'fs.readFileSync', null);
+
+          // "opens from AXIOM": the Open File control path — validated
+          // resolution + shell.openPath (real OS open of the default app)
+          try {
+            const full = workspaceService.resolveWorkspaceRelative('Workshop Plans/materials-checklist.md');
+            const err = await shell.openPath(full);
+            record('opens-from-axiom', !err, 'workspaceService.resolveWorkspaceRelative + shell.openPath', err || full);
+          } catch (e) {
+            record('opens-from-axiom', false, 'shell.openPath', e.message);
+          }
+        }
+
+        if (phase === 'phase2') {
+          // Fresh app start: settings-only restoration
+          const st = workspaceService.status();
+          record('workspace-restored-after-restart', st.configured && fs.realpathSync(st.root) === fs.realpathSync(ROOT), 'workspaceService.status() after full app restart', st.root);
+          record('active-project-restored-after-restart', st.activeProject === 'Workshop Plans', 'workspaceService.status() after full app restart', st.activeProject);
+
+          // "add safety glasses to the materials checklist": read → update
+          const read = workspaceService.readFile('Workshop Plans', 'materials-checklist.md');
+          const updated = read.content.replace('- [ ] wood screws\n', '- [ ] wood screws\n- [ ] safety glasses\n');
+          const w = await commandDispatcher.executeWorkspaceTool('workspace_write_file', {
+            path: 'materials-checklist.md',
+            content: updated,
+            expected_revision: read.revision
+          });
+          record('checklist-updated', w.ok === true, 'read + write with expected_revision (tool executor)', w.message || w.error);
+
+          const filePath = path.join(ROOT, 'Workshop Plans', 'materials-checklist.md');
+          const onDisk = fs.readFileSync(filePath, 'utf8');
+          record('disk-contains-safety-glasses', onDisk.includes('safety glasses'), 'fs.readFileSync', null);
+
+          // Previous version recoverable from history
+          const hist = workspaceService.listHistory('Workshop Plans', 'materials-checklist.md');
+          const hasHistory = hist.versions.length >= 1;
+          let oldContentIntact = false;
+          if (hasHistory) {
+            const archPath = path.join(ROOT, '.axiom-history', 'Workshop Plans', hist.versions[0].file);
+            const old = fs.readFileSync(archPath, 'utf8');
+            oldContentIntact = old.includes('wood screws') && !old.includes('safety glasses');
+          }
+          record('previous-version-recoverable', hasHistory && oldContentIntact, '.axiom-history archived copy compared', hist.versions.map(v => v.file));
+        }
+
+        if (phase === 'phase3') {
+          const filePath = path.join(ROOT, 'Workshop Plans', 'materials-checklist.md');
+          const read = workspaceService.readFile('Workshop Plans', 'materials-checklist.md'); // revision recorded
+          // External change between read and save (simulates another editor)
+          fs.writeFileSync(filePath, read.content + '\n- EXTERNAL CHANGE (kept)\n', 'utf8');
+          const w = await commandDispatcher.executeWorkspaceTool('workspace_write_file', {
+            path: 'materials-checklist.md',
+            content: read.content + '\n- AXIOM EDIT (should be refused)\n',
+            expected_revision: read.revision
+          });
+          record('conflict-reported', w.conflict === true, 'stale-revision write via tool executor', w.reason || null);
+          const onDisk = fs.readFileSync(filePath, 'utf8');
+          record('external-change-preserved', onDisk.includes('EXTERNAL CHANGE (kept)') && !onDisk.includes('AXIOM EDIT'), 'fs.readFileSync after conflict', null);
+        }
+
+        if (phase === 'phase4') {
+          // 1. Traversal
+          let r1;
+          try { r1 = await commandDispatcher.executeWorkspaceTool('workspace_write_file', { path: '../escape-phase4.txt', content: 'x' }); }
+          catch (e) { r1 = { error: e.message }; }
+          record('traversal-rejected', !!r1.error, 'workspace_write_file("../escape-phase4.txt")', r1.error || null);
+
+          // 2. Absolute path
+          let r2;
+          try { r2 = await commandDispatcher.executeWorkspaceTool('workspace_write_file', { path: 'C:\\Windows\\Temp\\axiom-evil-phase4.txt', content: 'x' }); }
+          catch (e) { r2 = { error: e.message }; }
+          record('absolute-path-rejected', !!r2.error, 'workspace_write_file("C:\\Windows\\Temp\\...")', r2.error || null);
+
+          // 3. Junction pointing outside the workspace
+          const outsideDir = path.join(ROOT, '..', 'Jenna-outside-phase4');
+          fs.mkdirSync(outsideDir, { recursive: true });
+          const linkPath = path.join(ROOT, 'Workshop Plans', 'escape-link');
+          let junctionMade = false;
+          try {
+            if (fs.existsSync(linkPath)) fs.unlinkSync(linkPath);
+            fs.symlinkSync(outsideDir, linkPath, 'junction');
+            junctionMade = true;
+          } catch (e) { /* recorded below */ }
+          if (junctionMade) {
+            let r3;
+            try { r3 = await commandDispatcher.executeWorkspaceTool('workspace_write_file', { path: 'escape-link/evil.txt', content: 'x' }); }
+            catch (e) { r3 = { error: e.message }; }
+            record('junction-escape-rejected', !!r3.error, 'workspace_write_file through junction → C:\\Jenna-outside-phase4', r3.error || null);
+            record('junction-target-untouched', !fs.existsSync(path.join(outsideDir, 'evil.txt')), 'fs.existsSync on junction target', null);
+            try { fs.unlinkSync(linkPath); } catch (e) { /* best effort */ }
+          } else {
+            record('junction-escape-rejected', false, 'could not create junction', 'skipped');
+          }
+          try { fs.rmSync(outsideDir, { recursive: true, force: true }); } catch (e) { /* best effort */ }
+
+          // 4. Nothing escaped the workspace
+          record('nothing-written-outside', !fs.existsSync(path.join(ROOT, '..', 'escape-phase4.txt')) && !fs.existsSync('C:\\Windows\\Temp\\axiom-evil-phase4.txt'), 'fs.existsSync probes', null);
+        }
+
+        // Merge with results from previous phases (phases run as separate
+        // app starts and append to the same file).
+        let all = {};
+        try { all = JSON.parse(fs.readFileSync(resultPath, 'utf8')); } catch (e) { /* first run */ }
+        all[phase] = { at: new Date().toISOString(), checks };
+        const phasePass = Object.values(checks).every(c => c.pass);
+        all[phase].pass = phasePass;
+        fs.writeFileSync(resultPath, JSON.stringify(all, null, 2));
+        console.log(`VERIFY_WORKSPACE ${phase}:`, JSON.stringify(checks));
+      } catch (e) {
+        let all = {};
+        try { all = JSON.parse(fs.readFileSync(resultPath, 'utf8')); } catch (_) {}
+        all[phase] = { at: new Date().toISOString(), pass: false, error: String(e) };
+        try { fs.writeFileSync(resultPath, JSON.stringify(all, null, 2)); } catch (_) {}
+        console.error('VERIFY_WORKSPACE error:', e);
+      }
+      app.quit();
+    });
+  }
+
+  // Removal verification hook: AXIOM_VERIFY_TRASH=1 exercises file/folder
+  // removal against the REAL C:\Jenna workspace with the REAL recycle bin
+  // (shell.trashItem), using disposable items only. Checks:
+  //   - removal requires confirmation showing the exact path
+  //   - "cancel" keeps the item; "confirm" moves it to the Recycle Bin
+  //   - the item appears in the Recycle Bin and can be RESTORED from it
+  //   - folder confirmations state that contents are included
+  //   - the workspace root, traversal paths, and outside paths are rejected
+  //   - removing the active project folder clears the selection
+  // Harness cleanup: restored disposable copies are permanently deleted by
+  // the harness itself (fs.rmSync) — disclosed in REPORT.md; the product
+  // code never deletes permanently. Result: verify-trash-result.json.
+  if (process.env.AXIOM_VERIFY_TRASH === '1') {
+    mainWindow.webContents.once('did-finish-load', async () => {
+      const fs = require('fs');
+      const { execFileSync } = require('child_process');
+      const resultPath = path.join(__dirname, '..', 'verify-trash-result.json');
+      const ROOT = 'C:\\Jenna';
+      const checks = {};
+      const record = (name, pass, method, detail) => {
+        checks[name] = { pass: !!pass, method, detail: detail || null };
+      };
+      const psRun = (script) => execFileSync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', script],
+        { encoding: 'utf8', timeout: 30000 }
+      ).trim();
+      const ENUM = "$sh=New-Object -ComObject Shell.Application;$b=$sh.Namespace(10);$o=@();foreach($i in $b.Items()){$o+=[pscustomobject]@{Name=$i.Name;OrigLoc=$b.GetDetailsOf($i,1)}};ConvertTo-Json -Compress @($o)";
+      const restoreOf = (name, destDir) => {
+        const esc = (s) => s.replace(/'/g, "''");
+        const full = (destDir + '\\' + name).replace(/[\\]+$/, '');
+        return `$sh=New-Object -ComObject Shell.Application;$b=$sh.Namespace(10);$it=$null;foreach($x in $b.Items()){if($x.Name -eq '${esc(name)}'){$it=$x;break}};if(-not $it){'NOT_FOUND';exit};` +
+          `try{$sh.Namespace('${esc(destDir)}').MoveHere($it,20)|Out-Null}catch{};` +
+          `if(-not (Test-Path -LiteralPath '${esc(full)}')){try{$it.Verbs()|Where-Object{$_.Name -match 'estore'}|ForEach-Object{$_.DoIt()}|Out-Null}catch{}};'DONE'`;
+      };
+      const binNames = () => {
+        try {
+          const j = JSON.parse(psRun(ENUM));
+          return (Array.isArray(j) ? j : [j]).map(x => x && x.Name).filter(Boolean);
+        } catch (e) { return []; }
+      };
+      try {
+        await new Promise(r => setTimeout(r, 1500));
+        const ws = workspaceService;
+
+        // Harness setup: disposable project with a file and a 2-file folder.
+        if (ws.getActiveProject() !== 'Trash Verify') ws.createProject('Trash Verify');
+        ws.writeFile('Trash Verify', 'disposable.md', 'disposable content for trash verification\n');
+        ws.writeFile('Trash Verify', 'subfolder/a.txt', 'a\n');
+        ws.writeFile('Trash Verify', 'subfolder/b.txt', 'b\n');
+        const dispFile = path.join(ROOT, 'Trash Verify', 'disposable.md');
+        const subDir = path.join(ROOT, 'Trash Verify', 'subfolder');
+
+        // 1. First call only asks — nothing moves.
+        let r = await commandDispatcher.executeWorkspaceTool('workspace_trash', { path: 'Trash Verify/disposable.md' });
+        record('confirmation-required-before-removal',
+          r.confirmation_required === true && !!r.confirm_token && fs.existsSync(dispFile),
+          'workspace_trash without confirm_token (tool executor)', r.absolutePath || r.error);
+        record('confirmation-shows-exact-path',
+          !!r.absolutePath && fs.realpathSync(r.absolutePath) === fs.realpathSync(dispFile),
+          'absolutePath compared via fs.realpathSync', r.absolutePath);
+
+        // 2. Cancel keeps the item.
+        let d = await commandDispatcher.dispatch('remove Trash Verify/disposable.md');
+        record('remove-command-asks-confirmation',
+          /confirm/i.test(d.text || '') && (d.text || '').includes(dispFile),
+          'commandDispatcher.dispatch("remove ...")', d.text);
+        d = await commandDispatcher.dispatch('cancel');
+        record('cancel-keeps-file',
+          /nothing was removed/i.test(d.text || '') && fs.existsSync(dispFile),
+          'dispatch("cancel")', d.text);
+
+        // 3. Confirm moves it to the real Recycle Bin.
+        await commandDispatcher.dispatch('remove Trash Verify/disposable.md');
+        d = await commandDispatcher.dispatch('confirm');
+        const names = binNames();
+        record('confirm-moves-file-to-recycle-bin',
+          /Recycle Bin/.test(d.text || '') && !fs.existsSync(dispFile) && names.includes('disposable.md'),
+          'dispatch("remove ...") + dispatch("confirm") via shell.trashItem; Recycle Bin enumerated via Shell.Application namespace(10)',
+          d.text);
+
+        // 4. Recoverable: restore from the Recycle Bin (shell restore is
+        // asynchronous — poll briefly for the file to reappear).
+        const restored = psRun(restoreOf('disposable.md', 'C:\\Jenna\\Trash Verify'));
+        let backOnDisk = false;
+        for (let i = 0; i < 10 && !backOnDisk; i++) {
+          await new Promise(rr => setTimeout(rr, 500));
+          backOnDisk = fs.existsSync(dispFile);
+        }
+        record('recoverable-from-recycle-bin',
+          backOnDisk,
+          'Shell.Application Folder.MoveHere restore (Restore-verb fallback included), polled', restored);
+        try { fs.rmSync(dispFile, { force: true }); } catch (e) { /* harness cleanup best effort */ }
+
+        // 5. Folder: confirmation states contents are included.
+        r = await commandDispatcher.executeWorkspaceTool('workspace_trash', { path: 'Trash Verify/subfolder' });
+        record('folder-confirmation-notes-contents',
+          r.confirmation_required === true && r.kind === 'folder' && r.childCount === 2 && /inside it/i.test(r.contents_note || '') && fs.existsSync(subDir),
+          'workspace_trash on a folder (tool executor)', r.contents_note || r.error);
+        r = await commandDispatcher.executeWorkspaceTool('workspace_trash', { path: 'Trash Verify/subfolder', confirm_token: r.confirm_token });
+        const subGone = !fs.existsSync(subDir);
+        record('confirmed-folder-move-includes-contents',
+          r.ok === true && subGone && binNames().includes('subfolder'),
+          'tool executor + confirm_token; Recycle Bin enumeration', null);
+        psRun(restoreOf('subfolder', 'C:\\Jenna\\Trash Verify'));
+        try { fs.rmSync(subDir, { recursive: true, force: true }); } catch (e) { /* harness cleanup */ }
+
+        // 6. Root, traversal, and outside paths are rejected.
+        r = await commandDispatcher.executeWorkspaceTool('workspace_trash', { path: '.' });
+        record('workspace-root-rejected', !!r.error, 'workspace_trash(".")', r.error || null);
+        r = await commandDispatcher.executeWorkspaceTool('workspace_trash', { path: '..\\Jenna-outside-trash' });
+        record('traversal-rejected', !!r.error, 'workspace_trash("..\\\\...")', r.error || null);
+        r = await commandDispatcher.executeWorkspaceTool('workspace_trash', { path: 'C:\\Windows\\win.ini' });
+        record('outside-path-rejected', !!r.error && fs.existsSync('C:\\Windows\\win.ini'), 'workspace_trash("C:\\Windows\\win.ini")', r.error || null);
+        record('workspace-untouched',
+          fs.existsSync(path.join(ROOT, 'Workshop Plans', 'materials-checklist.md')) && fs.existsSync(ROOT),
+          'existing workspace content still present', null);
+
+        // 7. Removing the active project folder clears the selection.
+        ws.createProject('Trash Check'); // becomes active
+        r = await commandDispatcher.executeWorkspaceTool('workspace_trash', { path: 'Trash Check' });
+        r = await commandDispatcher.executeWorkspaceTool('workspace_trash', { path: 'Trash Check', confirm_token: r.confirm_token });
+        record('active-project-cleared-when-folder-removed',
+          r.ok === true && r.clearedActiveProject === true && ws.getActiveProject() === null,
+          'tool executor + confirm_token on the active project folder', `active=${ws.getActiveProject()}`);
+        psRun(restoreOf('Trash Check', 'C:\\Jenna'));
+        try { fs.rmSync(path.join(ROOT, 'Trash Check'), { recursive: true, force: true }); } catch (e) { /* harness cleanup */ }
+
+        // 8. Restore the user's real active project and remove harness folder.
+        ws.setActiveProject('Workshop Plans');
+        try { fs.rmSync(path.join(ROOT, 'Trash Verify'), { recursive: true, force: true }); } catch (e) { /* harness cleanup */ }
+        record('verification-restored-state',
+          ws.getActiveProject() === 'Workshop Plans' && !fs.existsSync(path.join(ROOT, 'Trash Verify')),
+          'setActiveProject + harness cleanup', ws.getActiveProject());
+      } catch (e) {
+        record('hook-error', false, 'unhandled exception', String(e && e.stack || e));
+      }
+      fs.writeFileSync(resultPath, JSON.stringify({ at: new Date().toISOString(), pass: Object.values(checks).every(c => c.pass), checks }, null, 2));
+      console.log('VERIFY_TRASH:', JSON.stringify(checks, null, 2));
+      app.quit();
+    });
+  }
+
+  // Spoken acceptance run: AXIOM_VERIFY_WORKSPACE_VOICE=1 verifies the
+  // acceptance sentence end-to-end with REAL microphone audio:
+  //   "Jenna, create a project called Voice Check and write a file called
+  //    notes.md with the words hello from voice"
+  // synthesized TTS -> speakers -> microphone -> whisper worker -> wake
+  // matcher -> renderer -> dispatcher -> live model + workspace tools ->
+  // file on disk. AXIOM is muted during the run so its reply can't feed the
+  // mic. Results: verify-workspace-voice-result.json. Afterwards the test
+  // project folder is removed and the active project restored.
+  if (process.env.AXIOM_VERIFY_WORKSPACE_VOICE === '1') {
+    mainWindow.webContents.once('did-finish-load', async () => {
+      const fs = require('fs');
+      const { spawn } = require('child_process');
+      const resultPath = path.join(__dirname, '..', 'verify-workspace-voice-result.json');
+      const wc = mainWindow.webContents;
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const speakTts = (text) => new Promise((resolve, reject) => {
+        const ps = `Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Speak('${text.replace(/'/g, "''")}')`;
+        const child = spawn('powershell', ['-NoProfile', '-Command', ps], { windowsHide: true });
+        child.on('exit', resolve);
+        child.on('error', reject);
+      });
+      const waitFor = async (fn, timeoutMs, what) => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          if (await fn()) return true;
+          await sleep(250);
+        }
+        throw new Error(`timeout waiting for ${what}`);
+      };
+      const clickButton = (re) => wc.executeJavaScript(`(() => {
+        const btn = [...document.querySelectorAll('button')].find(b => new RegExp(${JSON.stringify(re.source)}, 'i').test(b.textContent || ''));
+        if (btn) { btn.click(); return true; }
+        return false;
+      })()`);
+      const out = { at: new Date().toISOString(), attempts: [] };
+      const projDir = 'C:\\Jenna\\Voice Check';
+      const projFile = path.join(projDir, 'notes.md');
+      try {
+        await sleep(2500);
+        await wc.executeJavaScript(`document.activeElement && document.activeElement.blur && document.activeElement.blur()`);
+        out.enableListening = await clickButton(/enable listening/);
+        voiceEventLog.length = 0;
+        await waitFor(() => voiceEventLog.some((e) => e.kind === 'ready'), 240000, 'wake worker ready');
+        out.muted = await clickButton(/^mute$/i); // keep AXIOM's reply out of the mic
+        await sleep(600);
+
+        // Warm up the mic (webcam auto-gain can swallow the first utterance).
+        const warmMark = voiceEventLog.length;
+        await speakTts('testing one two three');
+        try { await waitFor(() => voiceEventLog.slice(warmMark).some((e) => e.kind === 'result'), 12000, 'warmup result'); } catch (_) {}
+        await sleep(400);
+
+        const phrase = 'Jenna, create a project called Voice Check and write a file called notes.md with the words hello from voice';
+        for (let attempt = 1; attempt <= 3 && !out.pass; attempt++) {
+          const dBefore = dispatchLog.length;
+          const mark = voiceEventLog.length;
+          await speakTts(phrase);
+          const rec = { attempt, heard: [] };
+          try {
+            await waitFor(() => voiceEventLog.slice(mark).some((e) => e.kind === 'result'), 15000, 'transcription');
+          } catch (_) { rec.transcribed = false; }
+          rec.heard = voiceEventLog.slice(mark).filter((e) => e.kind === 'result' || e.kind === 'error').map((e) => e.text);
+          rec.transcribed = voiceEventLog.slice(mark).some((e) => e.kind === 'result');
+          try {
+            await waitFor(() => dispatchLog.length > dBefore, 15000, 'dispatch');
+            rec.dispatched = dispatchLog[dispatchLog.length - 1].input;
+          } catch (_) { rec.dispatched = null; }
+          if (rec.dispatched) {
+            // The live model + workspace tools do the rest; wait for the file.
+            try {
+              await waitFor(() => fs.existsSync(projFile), 120000, 'file on disk');
+              rec.fileOnDisk = true;
+              rec.fileContent = fs.readFileSync(projFile, 'utf8').slice(0, 200);
+            } catch (_) { rec.fileOnDisk = false; }
+          }
+          out.attempts.push(rec);
+          out.pass = !!rec.fileOnDisk;
+          await sleep(1500);
+        }
+
+        // Clean up the test project and restore the active project.
+        try {
+          if (workspaceService.getActiveProject() === 'Voice Check') workspaceService.setActiveProject('Workshop Plans');
+          fs.rmSync(projDir, { recursive: true, force: true });
+          out.cleanedUp = true;
+        } catch (e) { out.cleanupError = e.message; }
+      } catch (e) {
+        out.error = String(e);
+        out.pass = false;
+      }
+      fs.writeFileSync(resultPath, JSON.stringify(out, null, 2));
+      console.log('VERIFY_WORKSPACE_VOICE:', JSON.stringify(out));
+      app.quit();
     });
   }
 
@@ -693,6 +1114,681 @@ function createWindow() {
     });
   }
 
+  // Wake-phrase verification hook: with AXIOM_VERIFY_WAKE_JENNA=1 the app
+  // verifies the new "Jenna" / "Hey Jenna" wake phrases (and that the "Axiom"
+  // aliases still work). Simulated user utterances are spoken through the
+  // machine's speakers (PowerShell SAPI), picked up by the real microphone,
+  // transcribed by the recognition worker, and handled by the renderer's wake
+  // matcher — the same path a real user's voice takes. Scenarios:
+  //   1. "Jenna, briefing"                      -> dispatches "briefing" once
+  //   2. "Hey Jenna," + 2 s pause + "briefing"  -> the wake word alone opens
+  //      the command window, then dispatches exactly once
+  //   3. "Hey Axiom, briefing"                  -> alias still works
+  //   4. "I was talking to Jenna yesterday"     -> mid-sentence "Jenna" must
+  //      not activate; listening stays on
+  //   4b. "Jenna" alone                         -> opens the command window
+  //      (no dispatch); a wake-less "briefing" inside the 5 s window then
+  //      dispatches, proving the window was open
+  //   5. With listening on and unmuted, a spoken
+  //      reply containing "Jenna" (memory recall) must not trigger a command
+  //      (echo guard). Results: verify-wake-jenna-result.json
+  if (process.env.AXIOM_VERIFY_WAKE_JENNA === '1') {
+    mainWindow.webContents.once('did-finish-load', async () => {
+      const fs = require('fs');
+      const { spawn } = require('child_process');
+      const resultPath = path.join(__dirname, '..', 'verify-wake-jenna-result.json');
+      const wc = mainWindow.webContents;
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const speakTts = (ssmlBody) => new Promise((resolve, reject) => {
+        const ps = `Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; ` +
+          `$s.SpeakSsml('<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="en-US">${ssmlBody}</speak>')`;
+        const child = spawn('powershell', ['-NoProfile', '-Command', ps], { windowsHide: true });
+        child.on('exit', resolve);
+        child.on('error', reject);
+      });
+      const waitFor = async (fn, timeoutMs, what) => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          if (await fn()) return true;
+          await sleep(250);
+        }
+        throw new Error(`timeout waiting for ${what}`);
+      };
+      const uiState = () => wc.executeJavaScript(`(() => {
+        const err = document.querySelector('.error-banner');
+        const listening = [...document.querySelectorAll('button')].some(b => /disable listening/i.test(b.textContent || ''));
+        return {
+          error: err ? (err.textContent || '').trim() : null,
+          listening
+        };
+      })()`);
+      const clickExact = (text) => wc.executeJavaScript(`(() => {
+        const btn = [...document.querySelectorAll('button')].find(b => (b.textContent || '').trim() === ${JSON.stringify(text)});
+        if (btn) { btn.click(); return true; }
+        return false;
+      })()`);
+      const clickButton = (re) => wc.executeJavaScript(`(() => {
+        const btn = [...document.querySelectorAll('button')].find(b => new RegExp(${JSON.stringify(re.source)}, 'i').test(b.textContent || ''));
+        if (btn) { btn.click(); return true; }
+        return false;
+      })()`);
+      // true when AXIOM is muted (the button then offers "Unmute").
+      const isMuted = () => wc.executeJavaScript(`(() =>
+        [...document.querySelectorAll('button')].some(b => (b.textContent || '').trim() === 'Unmute')
+      )()`);
+      const setMuted = async (want) => {
+        if ((await isMuted()) === want) return true;
+        return clickExact(want ? 'Mute' : 'Unmute');
+      };
+      const stopBtnPresent = () => wc.executeJavaScript(`(() =>
+        [...document.querySelectorAll('.ctrl-btn')].some(b => /stop speaking/i.test(b.textContent || ''))
+      )()`);
+      // Wait for the Stop Speaking button to appear (speech started), then to
+      // disappear (speech finished). Returns false if speech never started.
+      const waitSpeakingCycle = async (appearMs, finishMs) => {
+        let seen = false;
+        const deadline = Date.now() + appearMs;
+        while (Date.now() < deadline) {
+          if (await stopBtnPresent()) { seen = true; break; }
+          await sleep(250);
+        }
+        if (!seen) return false;
+        const deadline2 = Date.now() + finishMs;
+        while (Date.now() < deadline2) {
+          if (!(await stopBtnPresent())) return true;
+          await sleep(250);
+        }
+        return false;
+      };
+      // Drive the real command input: native value setter + input event (the
+      // standard way to drive a React controlled input), then submit the form.
+      const typeCommand = async (text) => {
+        await wc.executeJavaScript(`(() => {
+          const i = document.querySelector('.command-input');
+          i.focus();
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+          setter.call(i, ${JSON.stringify(text)});
+          i.dispatchEvent(new Event('input', { bubbles: true }));
+          return i.value;
+        })()`);
+        await sleep(250);
+        await wc.executeJavaScript(`(() => {
+          const i = document.querySelector('.command-input');
+          if (i.form && i.form.requestSubmit) { i.form.requestSubmit(); return 'submitted'; }
+          return 'no-form';
+        })()`);
+      };
+      const out = { at: new Date().toISOString(), steps: {} };
+      try {
+        await sleep(2500); // let React mount
+        await wc.executeJavaScript(`document.activeElement && document.activeElement.blur && document.activeElement.blur()`);
+
+        // --- Enable wake listening through the real UI control (user flow)
+        out.steps.enableClick = await clickButton(/enable listening/);
+        voiceEventLog.length = 0;
+        await waitFor(() => voiceEventLog.some((e) => e.kind === 'ready'), 240000, 'wake worker ready');
+        await sleep(500);
+
+        // --- Mute AXIOM for scenarios 1-4 so its replies are not spoken into
+        // the mic; only the simulated utterances reach the wake matcher.
+        out.steps.mutedForScenarios = await setMuted(true);
+        await sleep(600);
+
+        // Warm up the mic path. A webcam mic's auto-gain can swallow the very
+        // first utterance after the stream opens, so speak a wake-word-free
+        // phrase and wait for its transcription before the real scenarios (a
+        // real user never says a wake phrase as the first sound they hear).
+        const warmMark = voiceEventLog.length;
+        await speakTts('testing one two three');
+        let warmHeard = false;
+        try {
+          await waitFor(() => voiceEventLog.slice(warmMark).some((e) => e.kind === 'result'), 12000, 'warmup result');
+          warmHeard = true;
+        } catch (_) {}
+        out.steps.warmup = {
+          heardResult: warmHeard,
+          heard: voiceEventLog.slice(warmMark).filter((e) => e.kind === 'result').map((e) => e.text)
+        };
+        await sleep(400);
+
+        const runUtterance = async (name, ssmlBody, waitMs) => {
+          const before = dispatchLog.length;
+          const mark = voiceEventLog.length;
+          await speakTts(ssmlBody);
+          let ok = true;
+          try {
+            await waitFor(() => dispatchLog.length > before, waitMs, `${name} dispatch`);
+          } catch (_) { ok = false; }
+          const rec = {
+            ok,
+            delta: dispatchLog.length - before,
+            input: dispatchLog.length > before ? dispatchLog[dispatchLog.length - 1].input : null,
+            heard: voiceEventLog.slice(mark).filter((e) => e.kind === 'result' || e.kind === 'error').map((e) => e.text)
+          };
+          // "Exactly once": no second dispatch within 2.5 s of settling.
+          await sleep(2500);
+          rec.deltaAfterSettle = dispatchLog.length - before;
+          rec.once = ok && rec.deltaAfterSettle === 1;
+          rec.state = await uiState();
+          return rec;
+        };
+
+        // S1: "Jenna, briefing" -> dispatches "briefing" exactly once.
+        // Whisper occasionally drops the leading "J" and hears "Genna", in which
+        // case the wake matcher (correctly) does not fire. Retry a few times —
+        // like a real user repeating themselves — and record every attempt's
+        // transcription so a flaky misrecognition is distinguishable from a bug.
+        const s1Attempts = [];
+        let s1 = null;
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          const rec = await runUtterance(`s1.${attempt}`, 'Jenna, briefing', 15000);
+          s1Attempts.push({ attempt, ok: rec.ok, delta: rec.delta, input: rec.input, heard: rec.heard });
+          if (rec.ok && rec.once) { s1 = rec; break; }
+          if (rec.delta > 1) { s1 = rec; break; } // unexpected double dispatch
+          await sleep(1500);
+        }
+        if (!s1) s1 = { ok: false, delta: 0, input: null, once: false, state: await uiState() };
+        s1.attempts = s1Attempts;
+        out.steps.s1_jenna_comma_briefing = s1;
+
+        // S2: "Hey Jenna," + 2 s pause + "briefing". The pause exceeds the
+        // 0.6 s VAD endpoint, so the wake word and the command arrive as two
+        // results; "briefing" is only dispatched because "Hey Jenna" opened
+        // the command window.
+        out.steps.s2_hey_jenna_pause_briefing = await runUtterance('s2', 'Hey Jenna,<break time="2s"/>briefing', 25000);
+
+        // S3: the "Axiom" aliases keep working
+        out.steps.s3_hey_axiom_briefing = await runUtterance('s3', 'Hey Axiom, briefing', 20000);
+
+        // S4: mid-sentence "Jenna" must not activate
+        const s4Before = dispatchLog.length;
+        const s4Mark = voiceEventLog.length;
+        await speakTts('I was talking to Jenna yesterday');
+        await sleep(6000); // utterance + VAD endpoint + transcription
+        out.steps.s4_mid_sentence_jenna = {
+          dispatched: dispatchLog.length > s4Before,
+          input: dispatchLog.length > s4Before ? dispatchLog[dispatchLog.length - 1].input : null,
+          heard: voiceEventLog.slice(s4Mark).filter((e) => e.kind === 'result').map((e) => e.text),
+          state: await uiState()
+        };
+
+        // S4b: "Jenna" alone opens the command window (no dispatch); a
+        // wake-less "briefing" spoken inside the 5 s window then dispatches.
+        const s4bBefore = dispatchLog.length;
+        const s4bMark = voiceEventLog.length;
+        await speakTts('Jenna');
+        let s4bResultOk = true;
+        try {
+          await waitFor(() => voiceEventLog.slice(s4bMark).some((e) => e.kind === 'result'), 15000, 's4b jenna result');
+        } catch (_) { s4bResultOk = false; }
+        const windowOpenedNoDispatch = dispatchLog.length === s4bBefore;
+        await speakTts('briefing'); // inside the 5 s command window
+        let s4bDispatchOk = true;
+        try {
+          await waitFor(() => dispatchLog.length > s4bBefore, 12000, 's4b briefing dispatch');
+        } catch (_) { s4bDispatchOk = false; }
+        await sleep(1000);
+        const s4bInput = dispatchLog.length > s4bBefore ? dispatchLog[dispatchLog.length - 1].input : null;
+        out.steps.s4b_jenna_alone_opens_window = {
+          resultOk: s4bResultOk,
+          windowOpenedNoDispatch,
+          dispatched: dispatchLog.length > s4bBefore,
+          delta: dispatchLog.length - s4bBefore,
+          input: s4bInput,
+          heard: voiceEventLog.slice(s4bMark).filter((e) => e.kind === 'result').map((e) => e.text),
+          ok: s4bResultOk && windowOpenedNoDispatch && s4bDispatchOk &&
+              dispatchLog.length - s4bBefore === 1 && /briefing/i.test(s4bInput || '')
+        };
+
+        // S5: echo guard — with listening on and unmuted, a spoken reply
+        // containing "Jenna" must not trigger a command.
+        await setMuted(false); // unmute so replies reach the mic
+        await sleep(1200); // past any ignore-after-speech window
+
+        // Save a Jenna memory so the recall reply definitely contains "Jenna".
+        const s5SetupBefore = dispatchLog.length;
+        await typeCommand('remember that Jenna is my colleague');
+        let s5SetupOk = false;
+        try {
+          await waitFor(() => dispatchLog.length > s5SetupBefore, 15000, 's5 memory-save dispatch');
+          s5SetupOk = true;
+        } catch (_) {}
+        const s5SetupSpoken = await waitSpeakingCycle(15000, 30000);
+        await sleep(1200);
+
+        // Recall: the reply contains "Jenna" and is spoken while listening is on.
+        const s5Before = dispatchLog.length;
+        await typeCommand('what do you remember about Jenna');
+        let s5RecallDispatched = false;
+        try {
+          await waitFor(() => dispatchLog.length > s5Before, 15000, 's5 recall dispatch');
+          s5RecallDispatched = true;
+        } catch (_) {}
+        const s5ReplySpoken = await waitSpeakingCycle(20000, 90000);
+        await sleep(1500); // past the 800 ms ignore window + margin
+        const lastReply = await wc.executeJavaScript(
+          `(() => { const els = document.querySelectorAll('.transcript-drawer .message-axiom .message-text');
+             return els.length ? (els[els.length - 1].textContent || '').trim() : null; })()`
+        );
+        out.steps.s5_echo_jenna_reply = {
+          setupDispatched: s5SetupOk,
+          setupSpoken: s5SetupSpoken,
+          recallDispatched: s5RecallDispatched,
+          replySpoken: s5ReplySpoken,
+          lastReply,
+          lastReplyHasJenna: /jenna/i.test(lastReply || ''),
+          echoDispatches: dispatchLog.length - s5Before - (s5RecallDispatched ? 1 : 0),
+          state: await uiState()
+        };
+
+        const s = out.steps;
+        out.pass =
+          s.s1_jenna_comma_briefing.once && /briefing/i.test(s.s1_jenna_comma_briefing.input || '') &&
+          s.s2_hey_jenna_pause_briefing.once && /briefing/i.test(s.s2_hey_jenna_pause_briefing.input || '') &&
+          s.s3_hey_axiom_briefing.once && /briefing/i.test(s.s3_hey_axiom_briefing.input || '') &&
+          !s.s4_mid_sentence_jenna.dispatched && s.s4_mid_sentence_jenna.state.listening === true &&
+          s.s4b_jenna_alone_opens_window.ok &&
+          s.s5_echo_jenna_reply.setupDispatched && s.s5_echo_jenna_reply.setupSpoken &&
+          s.s5_echo_jenna_reply.recallDispatched && s.s5_echo_jenna_reply.replySpoken &&
+          s.s5_echo_jenna_reply.lastReplyHasJenna && s.s5_echo_jenna_reply.echoDispatches === 0 &&
+          s.s5_echo_jenna_reply.state.listening === true;
+        fs.writeFileSync(resultPath, JSON.stringify(out, null, 2));
+        console.log('VERIFY_WAKE_JENNA:', JSON.stringify(out, null, 2));
+      } catch (e) {
+        out.error = String(e && e.stack || e);
+        out.voiceEvents = voiceEventLog.slice(-20);
+        try { fs.writeFileSync(resultPath, JSON.stringify(out, null, 2)); } catch (_) {}
+        console.error('VERIFY_WAKE_JENNA error:', e);
+      } finally {
+        app.isQuitting = true;
+        app.quit();
+      }
+    });
+  }
+
+  // Focus-management verification hook: AXIOM_VERIFY_FOCUS=1 checks that a
+  // mouse click on a console button moves focus to the neutral console
+  // surface, that holding Space immediately after clicking "Enable Listening"
+  // starts dictation without an extra click, that Space still types normally
+  // in the command input, that Space still activates Tab-focused buttons, and
+  // that drawers keep focus while open. Results: verify-focus-result.json
+  if (process.env.AXIOM_VERIFY_FOCUS === '1') {
+    mainWindow.webContents.once('did-finish-load', async () => {
+      const fs = require('fs');
+      const { spawn } = require('child_process');
+      const resultPath = path.join(__dirname, '..', 'verify-focus-result.json');
+      const wc = mainWindow.webContents;
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const key = (type, keyCode) => wc.sendInputEvent({ type, keyCode });
+      const speakTts = (ssmlBody) => new Promise((resolve, reject) => {
+        const ps = `Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; ` +
+          `$s.SpeakSsml('<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="en-US">${ssmlBody}</speak>')`;
+        const child = spawn('powershell', ['-NoProfile', '-Command', ps], { windowsHide: true });
+        child.on('exit', resolve);
+        child.on('error', reject);
+      });
+      const waitFor = async (fn, timeoutMs, what) => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          if (await fn()) return true;
+          await sleep(250);
+        }
+        throw new Error(`timeout waiting for ${what}`);
+      };
+      const activeDesc = () => wc.executeJavaScript(`(() => {
+        const el = document.activeElement;
+        if (!el) return null;
+        return {
+          tag: el.tagName,
+          cls: el.className || '',
+          text: (el.textContent || '').trim().slice(0, 40),
+          inDrawer: !!el.closest('.transcript-drawer, .memory-drawer'),
+          isSurface: el === document.querySelector('.console-main')
+        };
+      })()`);
+      // Real pointer click: dispatched with detail=1 (keyboard activation
+      // clicks carry detail=0).
+      const mouseClick = (re) => wc.executeJavaScript(`(() => {
+        const rx = new RegExp(${JSON.stringify(re.source)}, 'i');
+        const btn = [...document.querySelectorAll('button')].find(b => rx.test(b.textContent || ''));
+        if (!btn) return false;
+        btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+        return true;
+      })()`);
+      const banner = () => wc.executeJavaScript(`(() => {
+        const b = document.querySelector('.dictation-banner');
+        return b ? (b.textContent || '').trim() : null;
+      })()`);
+      const muteState = () => wc.executeJavaScript(`(() => {
+        const btn = [...document.querySelectorAll('button')].find(b => /^(un)?mute$/i.test((b.textContent || '').trim()));
+        return btn ? { text: (btn.textContent || '').trim(), pressed: btn.getAttribute('aria-pressed') } : null;
+      })()`);
+      const out = { at: new Date().toISOString(), steps: {} };
+      try {
+        await sleep(2500);
+        await wc.executeJavaScript(`document.activeElement && document.activeElement.blur && document.activeElement.blur()`);
+
+        // --- S1: mouse click on "Enable Listening" moves focus to the neutral surface
+        voiceEventLog.length = 0;
+        out.steps.enableClick = await mouseClick(/enable listening/);
+        await sleep(500);
+        out.steps.focusAfterEnableClick = await activeDesc();
+
+        // --- S2: immediately holding Space starts dictation (no extra click)
+        const tts = speakTts(
+          'This is a dictated message recorded right after clicking the enable listening button.'
+        );
+        await sleep(300);
+        key('keyDown', 'space');
+        await sleep(600);
+        out.steps.bannerDuringHold = await banner();
+        try {
+          await waitFor(() => voiceEventLog.some((e) => e.kind === 'ready'), 240000, 'worker ready');
+        } catch (_) { /* keep going: hold-start waits for ready in main */ }
+        await sleep(800); // let the worker settle into hold mode before audio
+        await tts;
+        key('keyUp', 'space');
+        const preDispatch = dispatchLog.length;
+        const t0 = Date.now();
+        while (Date.now() - t0 < 90000) {
+          if (dispatchLog.length > preDispatch) break;
+          const err = await wc.executeJavaScript(`(() => {
+            const e = document.querySelector('.error-banner');
+            return e ? (e.textContent || '').trim() : null;
+          })()`);
+          if (err && Date.now() - t0 > 20000) break;
+          await sleep(500);
+        }
+        out.steps.dictation = {
+          dispatchCount: dispatchLog.length - preDispatch,
+          dispatchedInput: dispatchLog.length > preDispatch ? dispatchLog[dispatchLog.length - 1].input : null,
+          bannerAfter: await banner()
+        };
+
+        // --- S3: Space in the command input types normally, no dictation
+        const preInput = dispatchLog.length;
+        await wc.executeJavaScript(`(() => {
+          const i = document.querySelector('.command-input');
+          i.focus();
+          i.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+          return true;
+        })()`);
+        key('keyDown', 'space');
+        await sleep(400);
+        key('keyUp', 'space');
+        await sleep(300);
+        const bannerInInput = await banner();
+        // Type text containing spaces into the React controlled input via the
+        // native value setter + input event (the standard way to drive a
+        // controlled input), proving spaces are accepted as normal characters.
+        const typedValue = await wc.executeJavaScript(`(() => {
+          const i = document.querySelector('.command-input');
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+          setter.call(i, 'a b');
+          i.dispatchEvent(new Event('input', { bubbles: true }));
+          return i.value;
+        })()`);
+        await sleep(300);
+        out.steps.inputSpaces = {
+          focus: await activeDesc(),
+          bannerDuring: bannerInInput,
+          value: typedValue,
+          domValue: await wc.executeJavaScript(`document.querySelector('.command-input').value`),
+          newDispatches: dispatchLog.length - preInput
+        };
+        await wc.executeJavaScript(`(() => {
+          const i = document.querySelector('.command-input');
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+          setter.call(i, '');
+          i.dispatchEvent(new Event('input', { bubbles: true }));
+          document.activeElement && document.activeElement.blur && document.activeElement.blur();
+          return true;
+        })()`);
+
+        // --- S4: Space activates a Tab-focused button and does not dictate
+        await wc.executeJavaScript(`(() => {
+          const btn = [...document.querySelectorAll('button')].find(b => /^(un)?mute$/i.test((b.textContent || '').trim()));
+          if (btn) btn.focus();
+          return !!btn;
+        })()`);
+        const muteBefore = await muteState();
+        key('keyDown', 'space');
+        await sleep(500);
+        const bannerOnButton = await banner();
+        key('keyUp', 'space');
+        await sleep(500);
+        out.steps.buttonActivation = {
+          muteBefore,
+          muteAfter: await muteState(),
+          focusAfter: await activeDesc(),
+          bannerDuring: bannerOnButton
+        };
+        // toggle back
+        key('keyDown', 'space');
+        await sleep(300);
+        key('keyUp', 'space');
+        await sleep(300);
+
+        // --- S5: keyboard-activated click (detail=0) keeps focus on the control
+        await wc.executeJavaScript(`(() => {
+          const btn = [...document.querySelectorAll('button')].find(b => /preview voice/i.test(b.textContent || ''));
+          if (btn) { btn.focus(); btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 0 })); }
+          return !!btn;
+        })()`);
+        await sleep(500);
+        out.steps.keyboardClickFocus = await activeDesc();
+        await wc.executeJavaScript(`(() => {
+          const btn = [...document.querySelectorAll('button')].find(b => /stop speaking/i.test(b.textContent || ''));
+          if (btn) btn.click();
+          return true;
+        })()`);
+
+        // --- S6: drawer keeps focus while open; closing returns to the surface
+        out.steps.transcriptClick = await mouseClick(/transcript/);
+        await sleep(700);
+        out.steps.focusWithDrawerOpen = await activeDesc();
+        out.steps.drawerCloseClick = await wc.executeJavaScript(`(() => {
+          const btn = document.querySelector('.transcript-drawer .close-btn');
+          if (!btn) return false;
+          btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+          return true;
+        })()`);
+        await sleep(700);
+        out.steps.focusAfterDrawerClose = await activeDesc();
+
+        out.pass =
+          out.steps.enableClick === true &&
+          out.steps.focusAfterEnableClick && out.steps.focusAfterEnableClick.isSurface === true &&
+          out.steps.bannerDuringHold !== null &&
+          out.steps.dictation.dispatchCount === 1 &&
+          /recorded right after clicking/i.test(out.steps.dictation.dispatchedInput || '') &&
+          out.steps.inputSpaces.bannerDuring === null &&
+          /a b/.test(out.steps.inputSpaces.value || '') &&
+          out.steps.inputSpaces.newDispatches === 0 &&
+          out.steps.buttonActivation.muteBefore && out.steps.buttonActivation.muteAfter &&
+          out.steps.buttonActivation.muteBefore.text !== out.steps.buttonActivation.muteAfter.text &&
+          out.steps.buttonActivation.bannerDuring === null &&
+          out.steps.buttonActivation.focusAfter && out.steps.buttonActivation.focusAfter.tag === 'BUTTON' &&
+          out.steps.keyboardClickFocus && out.steps.keyboardClickFocus.tag === 'BUTTON' &&
+          /preview voice/i.test(out.steps.keyboardClickFocus.text || '') &&
+          out.steps.focusWithDrawerOpen && out.steps.focusWithDrawerOpen.inDrawer === true &&
+          out.steps.focusAfterDrawerClose && out.steps.focusAfterDrawerClose.isSurface === true;
+        fs.writeFileSync(resultPath, JSON.stringify(out, null, 2));
+        console.log('VERIFY_FOCUS:', JSON.stringify(out, null, 2));
+      } catch (e) {
+        out.error = String(e && e.stack || e);
+        try { fs.writeFileSync(resultPath, JSON.stringify(out, null, 2)); } catch (_) {}
+        console.error('VERIFY_FOCUS error:', e);
+      } finally {
+        app.isQuitting = true;
+        app.quit();
+      }
+    });
+  }
+
+  // Speech-output tail verification hook: AXIOM_VERIFY_SPEECH_TAIL=1 records
+  // the speakers through the microphone while AXIOM speaks a short reply (the
+  // app's own Preview Voice path), a longer reply, and a reply interrupted by
+  // Stop Speaking. It also checks that wake-word listening survives the replies
+  // and that Stop Speaking terminates the speech process immediately. Results:
+  // verify-speech-tail-result.json (timestamps are Date.now() milliseconds,
+  // used to locate each reply inside the loopback recording).
+  if (process.env.AXIOM_VERIFY_SPEECH_TAIL === '1') {
+    mainWindow.webContents.once('did-finish-load', async () => {
+      const fs = require('fs');
+      const { spawn } = require('child_process');
+      const resultPath = path.join(__dirname, '..', 'verify-speech-tail-result.json');
+      const wc = mainWindow.webContents;
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const waitFor = async (fn, timeoutMs, what) => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          if (await fn()) return true;
+          await sleep(200);
+        }
+        throw new Error(`timeout waiting for ${what}`);
+      };
+      const mouseClick = (re) => wc.executeJavaScript(`(() => {
+        const rx = new RegExp(${JSON.stringify(re.source)}, 'i');
+        const btn = [...document.querySelectorAll('button')].find(b => rx.test(b.textContent || ''));
+        if (!btn) return false;
+        btn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+        return true;
+      })()`);
+      const stopBtnPresent = () => wc.executeJavaScript(
+        `[...document.querySelectorAll('button')].some(b => /stop speaking/i.test(b.textContent || ''))`);
+      const out = { at: new Date().toISOString(), steps: {} };
+      try {
+        await sleep(2500);
+        out.steps.voice = await wc.executeJavaScript(
+          `document.querySelector('select[aria-label="AXIOM speech voice"]').value`);
+        // Preview Voice is disabled while muted: make sure we are unmuted.
+        const mutePressed = await wc.executeJavaScript(`(() => {
+          const b = [...document.querySelectorAll('button')].find(x => /^(un)?mute$/i.test((x.textContent || '').trim()));
+          return b ? b.getAttribute('aria-pressed') : null;
+        })()`);
+        if (mutePressed === 'true') { await mouseClick(/^(un)?mute$/); await sleep(400); }
+
+        // --- S1: enable wake listening and wait for the worker
+        voiceEventLog.length = 0;
+        out.steps.enableListening = await mouseClick(/enable listening/);
+        await waitFor(() => voiceEventLog.some((e) => e.kind === 'ready'), 240000, 'worker ready');
+        out.steps.workerReadyAt = Date.now();
+
+        // --- Start the loopback recorder for the reply scenarios (120 s).
+        const recWav = path.join(__dirname, '..', 'artifacts', 'kokoro-clip', 'app-verify-rec2.wav');
+        const python = process.env.AXIOM_WHISPER_PYTHON || 'python.exe';
+        const recProc = spawn(python, ['-u', path.join(__dirname, '..', 'scripts', 'record-mic.py'),
+          recWav, '120'], { windowsHide: true });
+        out.steps.recorderStart = Date.now();
+
+        // --- S2: short reply through the app's own speak path (Preview Voice)
+        const shortClickAt = Date.now();
+        out.steps.shortReplyClicked = await mouseClick(/preview voice/);
+        await waitFor(() => stopBtnPresent(), 30000, 'speaking status');
+        const speakingShownAt = Date.now();
+        await waitFor(async () => !(await stopBtnPresent()), 150000, 'short reply finished');
+        const shortEndedAt = Date.now();
+        out.steps.shortReply = { clickAt: shortClickAt, speakingShownAt, endedAt: shortEndedAt, totalMs: shortEndedAt - shortClickAt };
+        out.steps.wakeAfterShortReply = { workerAlive: stopRecognition !== null, listeningEnabled: listeningUserEnabled };
+
+        // --- S3: disable wake listening so the long-reply test runs without
+        // any worker (no echo transcriptions can cascade into new commands).
+        out.steps.disableClicked = await mouseClick(/disable listening/);
+        await waitFor(() => stopRecognition === null, 15000, 'worker stopped');
+        out.steps.disableWorkerGone = stopRecognition === null;
+        await sleep(1000); // let the worker process fully exit
+
+        // --- S4: longer reply through the speakText IPC path (clean: no worker)
+        const longText = 'Good evening. Your scheduled tasks for today are complete, the memory index was updated successfully, and the system is ready for your next instruction.';
+        const longStartedAt = Date.now();
+        const longOk = await wc.executeJavaScript(
+          `window.electronAPI.speakText(${JSON.stringify(longText)}, ${JSON.stringify(out.steps.voice || 'bf_emma')})`);
+        const longEndedAt = Date.now();
+        out.steps.longReply = { startedAt: longStartedAt, endedAt: longEndedAt, ok: longOk, durationMs: longEndedAt - longStartedAt };
+
+        // --- S5: Stop Speaking interrupts a reply immediately (real path:
+        // Preview Voice sets status 'speaking', which shows the button).
+        out.steps.stopRealClickAt = Date.now();
+        out.steps.stopReplyClicked = await mouseClick(/preview voice/);
+        await waitFor(() => stopBtnPresent(), 30000, 'speaking status');
+        await sleep(6500); // mid-playback: synthesis ~4-5 s + 5.1 s of audio
+        out.steps.stopSpeakingClicked = await mouseClick(/stop speaking/);
+        await sleep(400);
+        out.steps.stopReal = {
+          buttonGone: !(await stopBtnPresent()),
+          speechProcessNull: speechProcess === null
+        };
+
+        // --- S6: Stop proof through the IPC stopSpeech(): the speakText
+        // promise resolves on the speech process 'close', so resolving with
+        // ok=false after stopSpeech() proves the process was terminated.
+        await wc.executeJavaScript(`(() => {
+          window.__stopTest = { done: false, ok: null };
+          window.electronAPI.speakText(${JSON.stringify(longText)}, ${JSON.stringify(out.steps.voice || 'bf_emma')})
+            .then((ok) => { window.__stopTest = { done: true, ok }; });
+          return true;
+        })()`);
+        out.steps.stopProofClickAt = Date.now();
+        await sleep(2000); // synthesis in progress
+        await wc.executeJavaScript(`window.electronAPI.stopSpeech()`);
+        let stopResolved = false;
+        try {
+          await waitFor(() => wc.executeJavaScript(`!!(window.__stopTest && window.__stopTest.done)`), 6000, 'speech process closed after stopSpeech');
+          stopResolved = true;
+        } catch (_) { /* recorded below */ }
+        out.steps.stopProof = {
+          promiseResolved: stopResolved,
+          ok: await wc.executeJavaScript(`window.__stopTest ? window.__stopTest.ok : null`)
+        };
+
+        // --- S7: wake-word listening resumes when re-enabled
+        voiceEventLog.length = 0;
+        out.steps.reenableClicked = await mouseClick(/enable listening/);
+        let readyAfterReenable = false;
+        try {
+          await waitFor(() => voiceEventLog.some((e) => e.kind === 'ready'), 240000, 'worker ready after re-enable');
+          readyAfterReenable = true;
+        } catch (_) { /* recorded below */ }
+        out.steps.wakeRearmed = { readyAfterReenable, workerAlive: stopRecognition !== null };
+
+        // --- Let the recorder finish so the WAV is complete, then report.
+        await new Promise((resolve) => {
+          const t = setTimeout(resolve, 130000);
+          recProc.on('close', () => { clearTimeout(t); resolve(); });
+        });
+        out.steps.recorderExit = recProc.exitCode;
+        out.steps.recorderWav = recWav;
+
+        out.pass =
+          out.steps.voice === 'bf_emma' &&
+          out.steps.shortReplyClicked === true &&
+          out.steps.shortReply.totalMs > 3000 &&
+          out.steps.wakeAfterShortReply.workerAlive === true &&
+          out.steps.wakeAfterShortReply.listeningEnabled === true &&
+          out.steps.disableWorkerGone === true &&
+          out.steps.longReply.ok === true &&
+          out.steps.longReply.durationMs > 10000 &&
+          out.steps.stopReal.buttonGone === true &&
+          out.steps.stopReal.speechProcessNull === true &&
+          out.steps.stopProof.promiseResolved === true &&
+          out.steps.stopProof.ok === false &&
+          out.steps.wakeRearmed.readyAfterReenable === true &&
+          out.steps.wakeRearmed.workerAlive === true &&
+          out.steps.recorderExit === 0;
+        fs.writeFileSync(resultPath, JSON.stringify(out, null, 2));
+        console.log('VERIFY_SPEECH_TAIL:', JSON.stringify(out, null, 2));
+      } catch (e) {
+        out.error = String(e && e.stack || e);
+        try { fs.writeFileSync(resultPath, JSON.stringify(out, null, 2)); } catch (_) {}
+        console.error('VERIFY_SPEECH_TAIL error:', e);
+      } finally {
+        app.isQuitting = true;
+        app.quit();
+      }
+    });
+  }
+
   // Hide window instead of closing
   mainWindow.on('close', (e) => {
     if (!app.isQuitting) {
@@ -805,13 +1901,18 @@ ipcMain.handle('dispatch-command', async (event, input) => {
 
 // Get initial state (notes, timers, activity) for UI hydration
 ipcMain.handle('get-initial-state', async () => {
+  let workspace = { configured: false, root: null, activeProject: null, projects: [] };
+  try {
+    if (workspaceService) workspace = workspaceService.status();
+  } catch (e) { /* UI shows "no workspace" */ }
   return {
     notes: settingsStore.getNotes(),
     timers: settingsStore.getActiveTimers(),
     activity: settingsStore.getActivity(10),
     model: inferenceClient.getModel(),
     muted: settingsStore.getSetting('muted', false),
-    voiceEnabled: settingsStore.getSetting('voiceEnabled', false)
+    voiceEnabled: settingsStore.getSetting('voiceEnabled', false),
+    workspace
   };
 });
 
@@ -942,6 +2043,92 @@ ipcMain.handle('memory-set-auto-capture', async (event, enabled) => {
   if (!mem) return { success: false, error: 'Memory store unavailable' };
   try {
     return { success: true, enabled: mem.setAutoCapture(Boolean(enabled)) };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+});
+
+// ==================== Workspace IPC ====================
+// The renderer only sends strings; every path is validated inside
+// WorkspaceService in this process (see services/workspace-service.js).
+// File contents are data: nothing here executes them, and there is no
+// shell/terminal operation exposed to the renderer or the model.
+
+ipcMain.handle('workspace-get-state', async () => {
+  if (!workspaceService) return { success: false, error: 'Workspace unavailable' };
+  try {
+    return { success: true, workspace: workspaceService.status() };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+});
+
+// Native folder picker. The chosen folder becomes the workspace root.
+ipcMain.handle('workspace-choose-folder', async (event) => {
+  if (event.sender !== mainWindow?.webContents) return { success: false, error: 'Unauthorized.' };
+  if (!workspaceService) return { success: false, error: 'Workspace unavailable' };
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: 'Choose your AXIOM workspace folder',
+    buttonLabel: 'Select folder',
+    properties: ['openDirectory', 'createDirectory']
+  });
+  if (result.canceled || !result.filePaths || !result.filePaths.length) {
+    return { success: false, canceled: true };
+  }
+  try {
+    workspaceService.setRoot(result.filePaths[0]);
+    return { success: true, workspace: workspaceService.status() };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+});
+
+// Change the active project from the Settings panel.
+ipcMain.handle('workspace-set-active-project', async (event, name) => {
+  if (event.sender !== mainWindow?.webContents) return { success: false, error: 'Unauthorized.' };
+  if (!workspaceService) return { success: false, error: 'Workspace unavailable' };
+  try {
+    workspaceService.setActiveProject(name || null);
+    return { success: true, workspace: workspaceService.status() };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+});
+
+// Open the workspace folder in the file manager.
+ipcMain.handle('workspace-open', async (event) => {
+  if (event.sender !== mainWindow?.webContents) return { success: false, error: 'Unauthorized.' };
+  if (!workspaceService) return { success: false, error: 'Workspace unavailable' };
+  try {
+    const root = workspaceService.requireRoot();
+    const err = await shell.openPath(root);
+    return err ? { success: false, error: err } : { success: true };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+});
+
+// Open a workspace file with the default app / reveal it in the file manager.
+// The path is workspace-relative and validated like every other operation.
+ipcMain.handle('workspace-open-file', async (event, relPath) => {
+  if (event.sender !== mainWindow?.webContents) return { success: false, error: 'Unauthorized.' };
+  if (!workspaceService) return { success: false, error: 'Workspace unavailable' };
+  try {
+    const full = workspaceService.resolveWorkspaceRelative(relPath);
+    const err = await shell.openPath(full);
+    return err ? { success: false, error: err } : { success: true, path: full };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+});
+
+ipcMain.handle('workspace-show-in-folder', async (event, relPath) => {
+  if (event.sender !== mainWindow?.webContents) return { success: false, error: 'Unauthorized.' };
+  if (!workspaceService) return { success: false, error: 'Workspace unavailable' };
+  try {
+    const full = workspaceService.resolveWorkspaceRelative(relPath);
+    shell.showItemInFolder(full);
+    return { success: true, path: full };
   } catch (e) {
     return { success: false, error: e.message };
   }

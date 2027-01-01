@@ -779,3 +779,592 @@ injected via `sendInputEvent`. Result (`verify-hold-result.json`):
 `test-memory.js` 57/57, `test-timer-parsing.js` 10/10, `test-named-timers.js`
 15/15, `test-electron.js` 8/8 — all re-run after the fix. Renderer rebuilt
 (webpack success). Worker-level hold tests re-run and passing.
+
+
+# Console Focus Management — Dictate Right After Clicking a Button
+
+## Request
+
+After a mouse click on a console button, move focus to a neutral console
+surface with `tabIndex="-1"`, so the user can hold Space to dictate immediately
+after clicking "Enable Listening" (and the other console buttons) without an
+extra click. Keep normal keyboard navigation and Space activation for controls
+reached with Tab. Keep focus inside drawers/dialogs while they are open. Never
+move focus to the command input automatically.
+
+## Root cause
+
+The hold-Space dictation handler only fires when focus is outside text fields
+and interactive controls (`isInteractive` in `useDesktopVoice`). After a mouse
+click on a button, that button kept focus, so the very next Space press
+re-activated the button instead of starting dictation — the user had to click
+somewhere neutral first.
+
+## Fix
+
+- `src/App.jsx`
+  - The console `<main>` is now the neutral focus surface (`ref`,
+    `tabIndex={-1}`).
+  - A single delegated `click` listener on the console frame moves focus to
+    that surface after a real pointer click (`event.detail > 0`). Keyboard-
+    activated clicks (Enter/Space on a focused control) carry `detail === 0`
+    and are ignored, so focus stays on the control and Space/Enter still
+    activate it.
+  - Buttons inside a drawer keep focus inside the drawer; the drawer's own
+    close button hands focus back to the neutral surface. The transcript/
+    memory toggle buttons hand focus into the drawer when opening. Focus is
+    never moved to the command input.
+- `src/components/TranscriptDrawer.jsx`, `src/components/MemoryDrawer.jsx`
+  - Each drawer root gets `tabIndex={-1}` and focuses itself when it opens, so
+    focus stays inside while open.
+- `src/styles/axiom.css` — suppresses the focus ring on the neutral surface
+  and drawers (programmatic targets, not in the Tab order).
+
+## Verification (real microphone audio, Windows Electron app)
+
+`AXIOM_VERIFY_FOCUS=1` — pointer clicks dispatched as real `MouseEvent`s
+(`detail: 1`), keys injected via `sendInputEvent`, TTS speech through the
+speakers captured by the Logitech BRIO microphone. Result
+(`verify-focus-result.json`): `"pass": true`.
+
+1. **Click "Enable Listening" → focus moves to the neutral surface** —
+   `document.activeElement` is `MAIN.console-main` (`isSurface: true`), not the
+   button. PASS.
+2. **Hold Space immediately after that click starts dictation** — the
+   "● Recording" banner appears while held, and one complete message is
+   dispatched after release ("…recorded right after clicking the Enable
+   Listening button."), with no extra click. PASS.
+3. **Space in the command input types normally** — focus stays in the input,
+   the dictation banner stays null, the input accepts "a b" (spaces included),
+   and nothing is dispatched. PASS.
+4. **Space activates a Tab-focused button** — focusing the Mute button and
+   pressing Space toggles it Mute→Unmute, focus stays on the button, and no
+   dictation starts. PASS.
+5. **Keyboard-activated click keeps focus on the control** — a `detail: 0`
+   click on "Preview Voice" leaves focus on that button. PASS.
+6. **Drawer focus** — opening the transcript drawer moves focus inside it
+   (`ASIDE.transcript-drawer`, `inDrawer: true`); clicking its ✕ returns focus
+   to the neutral surface. PASS.
+
+## Method disclosure
+
+- Audio was synthesized TTS played through the machine's speakers and captured
+  by the real microphone — not a human voice. Keys were injected via
+  Chromium's trusted input pipeline (`sendInputEvent`), and pointer clicks via
+  dispatched `MouseEvent`s, not physically pressed/clicked.
+- One Whisper transcription inaccuracy was observed ("The Tictated" for
+  "dictated"); the assertion matches the stable phrase "recorded right after
+  clicking". This is a recognition artifact, not a focus-behavior issue.
+
+## Regressions
+
+`test-memory.js` 57/57, `test-timer-parsing.js` 10/10, `test-named-timers.js`
+15/15, `test-electron.js` 8/8 — all re-run after the change. Renderer rebuilt
+(webpack success).
+
+# Speech Output Fix — Last Word of Spoken Replies Clipped
+
+## Symptom (user-reported)
+
+The last word of AXIOM's spoken replies was clipped. The rest of the voice
+interaction worked. Scope was kept to speech output only.
+
+## Investigation (before changing code)
+
+1. **Voice and synthesis checked first.** Selected voice confirmed as
+   `bf_emma` (leveldb + live app run). The same texts were synthesized
+   standalone (`scripts/test-kokoro-tail.py synth`): short 1.49 s, preview
+   5.10 s, long 8.51 s. All three WAVs transcribe **completely** with Whisper
+   and their tail envelopes decay naturally — synthesis retains the full
+   output, so the WAV was not the problem.
+2. **Standalone playback checked.** `sounddevice.play(blocking=True)` on this
+   machine did not clip either (loopback capture shows the full tail; the
+   drain-loss measurement was negative).
+3. **App lifecycle traced.** Reply → `electron/kokoro-speak.py` →
+   `sd.play(samples, rate, blocking=True)` → stream closed → process exits →
+   renderer rearms listening. The one place in this chain where audio can be
+   lost is the stream close immediately after the last sample is queued.
+
+## Root cause
+
+`sd.play(..., blocking=True)` maps "samples exhausted" to PortAudio's
+**`paAbort`**, which *discards* buffers the driver has already queued but not
+yet rendered (sounddevice's own `Stream.close()` docs: "pending buffers are
+discarded as if abort()"; `Stream.stop()` is the variant that "waits until all
+pending audio buffers have been played"). With a larger driver lead time or
+under system load, the last few hundred milliseconds — the last word — are
+still sitting in the driver queue when the stream closes, and they are thrown
+away. On this idle machine the queue happened to drain between runs, so the
+clip did not reproduce locally; this discard window is the only mechanism in
+the playback path that can eat the tail, and it matches the reported symptom
+class exactly. Per the decision tree, the fix is to let the final buffers
+drain before closing the stream on normal completion.
+
+## Fix
+
+`electron/kokoro-speak.py` only — replaced `sd.play(..., blocking=True)` with
+an explicit `sd.OutputStream`:
+
+- The callback writes chunks and raises `sd.CallbackStop` on exhaustion →
+  PortAudio **`paComplete`** → all pending sample data is played before the
+  finished callback fires (sounddevice docs: the finished callback "will not
+  be called until all generated sample data has been played").
+- A `threading.Event` set by `finished_callback` gates the wait; the stream
+  is closed only after the drain completes.
+- A watchdog timeout (audio duration + 10 s) with an `abort()` fallback so a
+  pathological driver can never hang a reply.
+- **Stop Speaking is unchanged**: `child.kill()` still terminates the process
+  immediately — the wait never returns after termination (measured kill-to-
+  exit: 0.01 s mid-playback).
+
+No artificial silence tail was added: testing showed the synthesized WAVs
+already carry a natural tail (0.07–0.18 s trailing silence), and the drain
+fix removes the actual loss mechanism. Silence would only have masked it.
+
+## Verification (real speakers → mic loopback, Windows Electron app)
+
+`AXIOM_VERIFY_SPEECH_TAIL=1` — full app run, `"pass": true`
+(`verify-speech-tail-result.json`). Voice `bf_emma`. The 120 s loopback
+recording (`artifacts/kokoro-clip/app-verify-rec2.wav`) was analyzed with
+RMS envelopes + Whisper transcriptions of clean slices:
+
+1. **Short reply via the app's own speak path (Preview Voice)** — complete:
+   "…you have one active timer and two saved notes." (segment 4.0→9.0 s;
+   tail decays 0.175→0.129→0.022→0.001→silence, no hard cut). The wake
+   worker is alive and listening stays enabled afterwards. PASS.
+2. **Long reply (8.51 s reference)** — complete: "…the system is ready for
+   your next instruction." Recorded segment 15.25→23.75 s = **8.50 s = full
+   reference length**; the IPC call resolved `ok=true` after 13.6 s
+   (synthesis + full playback + drain). PASS.
+3. **Stop Speaking interrupts immediately (real path)** — a Preview Voice
+   reply was cut mid-utterance: only "…online, your briefing is ready." was
+   heard; the audio hard-stops exactly at the click (segment 28.0→30.25 s,
+   ~3 s before the reply's natural end). The button disappears and
+   `speechProcess === null` synchronously. PASS.
+4. **Stop proof via IPC** — `stopSpeech()` resolves the `speakText` promise
+   with `ok=false` (the promise resolves on the speech process's `close`
+   event), proving the process was terminated. PASS.
+5. **Wake-word listening resumes** — after re-enabling, a fresh worker
+   reaches `ready` and `stopRecognition` is set again. PASS.
+
+Standalone checks of the new playback path: exit code 0; loopback shows the
+full sentence with a natural tail; killing the process mid-playback exits in
+0.01 s.
+
+## Method disclosure
+
+- All "spoken" audio was synthesized TTS played through the machine's
+  speakers and captured by the Logitech BRIO microphone loopback — not a
+  human voice. UI interactions were injected (dispatched events / CDP), not
+  physically clicked.
+- A first verification run (v1) contained a **test artifact**: driving the
+  long reply through direct `speakText` while wake-listening was enabled
+  bypassed the echo guard, and ambient room speech triggered a wake cascade
+  that killed the reply mid-playback. That was an echo/whisper artifact, not
+  a speech-output bug. The v2 run disables listening before the long-reply
+  test; the real-path short reply (step 1) covers the actual user flow.
+- Ambient room noise produced faint segments in the recording (peak ≤0.014,
+  vs. ~0.3 for replies). Whisper on noise-contaminated slices can
+  hallucinate, so assertions rely on RMS envelopes plus complete-sentence
+  transcriptions of clean slices.
+
+## Regressions
+
+`test-memory.js` 57/57, `test-timer-parsing.js` 10/10, `test-named-timers.js`
+15/15, `test-electron.js` 8/8 — all re-run after the change. Files touched:
+`electron/kokoro-speak.py` (the fix) and `electron/main.js` (verification
+hook only; no behavior change). Renderer untouched.
+
+---
+
+# Wake Phrases "Jenna" / "Hey Jenna" — Verification Report
+
+## Scope
+
+Added "Jenna" and "Hey Jenna" as wake phrases for the AXIOM Desktop voice
+pipeline, alongside the existing "Axiom" / "Hey Axiom". All four forms match at
+the start of an utterance, as whole words, case-insensitively, with optional
+punctuation; the wake prefix is stripped before dispatch, and a bare wake word
+(e.g. "Jenna") opens a 5-second command window for the follow-up utterance.
+Updated the Whisper recognition hint (hotwords) and the UI's wake-phrase
+guidance (the `help` command). The existing wake-word flow, hold-Space
+dictation and echo guard are unchanged. Browser version (localhost:8123)
+untouched. Work is local only: nothing committed or pushed, no GitHub Actions
+run.
+
+## What changed
+
+- `src/hooks/useDesktopVoice.js` — wake matcher widened to accept both names:
+  ```js
+  const wake = /^(?:hey[ ,]+)?(?:axiom|jenna)\b[\s,.:!?-]*/i.exec(spoken);
+  ```
+  `^` anchors to the start of the utterance; `(?:hey[ ,]+)?` makes the "hey"
+  prefix optional (space and/or comma); `(?:axiom|jenna)` matches either name;
+  `\b` is the whole-word guard (so "Jennifers" / "axiomatically" don't match);
+  the trailing `[\s,.:!?-]*` consumes punctuation/whitespace so it is stripped
+  with the wake word (`spoken.slice(wake[0].length)`). An empty remainder opens
+  the command window (`setStatus('listening')` + 5 s timeout); a non-empty
+  remainder dispatches immediately — the pre-existing flow, unchanged.
+- `electron/whisper-recognition.py` — recognition hint changed from
+  `hotwords="Axiom"` to `hotwords="Jenna, Axiom"`, with a comment documenting
+  the ordering constraint (see discovery below). The hint is passed to
+  faster-whisper on every transcription (wake and dictation paths).
+- `electron/services/command-dispatcher.js` — `help` text (the desktop UI's
+  wake-phrase guidance) now reads: `Say "Axiom", "Hey Axiom", "Jenna", or
+  "Hey Jenna" followed by your command.`
+- `electron/main.js` — added the `AXIOM_VERIFY_WAKE_JENNA=1` verification hook
+  (scenarios S1–S5 + S4b; writes `verify-wake-jenna-result.json`).
+  Verification only; no behavior change.
+- `test-wake-matcher.js` (new) — 21-case deterministic suite that reads the
+  live regex from `useDesktopVoice.js` and asserts match/strip/window behavior
+  for all four wake forms plus edge cases.
+
+## Discovery: hotword ordering broke a leading "Jenna" (root cause of the first failure)
+
+The first mic run failed check 1: "Jenna, briefing" was transcribed as "Genna,
+briefing", or the wake word was dropped entirely ("Jenna, what time is it" →
+"What time is it?"). This was **not** a matcher bug — the regex was correct.
+The root cause was the recognition hint:
+
+- faster-whisper feeds `hotwords` to the decoder as **"previous text"
+  conditioning** (the `sot_prev` prompt prefix in `transcribe.py`), regardless
+  of `condition_on_previous_text=False`.
+- With the hint string `"Axiom, Jenna"`, the `base.en` model systematically
+  misheard a leading "Jenna" as "Genna" or dropped it. A controlled stress test
+  on clean TTS audio: `"Axiom, Jenna"` failed 3/9 wake-phrase cases;
+  `"Axiom Jenna"` (no comma) failed 1/9; **`"Jenna, Axiom"` passed 9/9**.
+- Fix: reversed the hint to `"Jenna, Axiom"`. Check 1 then passed on the mic,
+  and the clean-audio stress test was 9/9. The comment in `whisper-recognition.py`
+  warns against reordering to `"Axiom, Jenna"`.
+
+Lesson: adding a word to faster-whisper's hotwords does not always help — the
+prompt can bias the decoder *away* from the correct token, and order matters.
+
+## Verification — real microphone (Windows Electron app)
+
+`AXIOM_VERIFY_WAKE_JENNA=1`: TTS utterances played through the machine's
+speakers and captured by the Logitech BRIO microphone, transcribed by the local
+faster-whisper `base.en` worker. AXIOM was muted during the scenario utterances
+so its own voice could not interfere (unmuted for the echo test). Final result
+(`verify-wake-jenna-result.json`): **`"pass": true`** — every check clean in a
+single run.
+
+| # | Check | Whisper heard | Result |
+|---|---|---|---|
+| 1 | "Jenna, briefing" runs once | "Jenna, briefing" | dispatched `briefing` **once**; listening stays on. PASS |
+| 2 | "Hey Jenna," + 2 s pause + "briefing" runs once | "Hey Jenna" → "Briefing" | dispatched `Briefing` **once**. PASS |
+| 3 | "Hey Axiom, briefing" still works | "Hey Axiom, Briefing" | dispatched `Briefing` **once**. PASS |
+| 4 | "I was talking to Jenna yesterday" does not activate | "I was talking to Jenna yesterday." | **no** dispatch (Jenna mid-sentence); listening stays on. PASS |
+| 5 | AXIOM saying "Jenna" in a reply does not trigger | recall reply containing "Jenna" ×3, spoken while listening | **`echoDispatches: 0`** — echo guard ignored AXIOM's own voice. PASS |
+| + | "Jenna" alone opens the command window | "Jenna" → window (no dispatch); then "Briefing" | window opened, follow-up dispatched **once**. PASS |
+
+Check 5's spoken reply was a genuine memory recall ("Here is what I remember
+about 'Jenna'…" listing three Jenna entries, including the pinned "Ronnie named
+me Jenna" fact) — it contained "Jenna" several times and was played aloud with
+listening on, yet triggered no command.
+
+### Supporting runs and tests
+
+- **Stability (earlier mic run, `verify-wake-jenna-run3.json`)**: checks 1, 3,
+  4, 4b clean and check 5 `echoDispatches: 0`. In that run check 2's wake phrase
+  ("Hey Jenna") was recognized and dispatched once, but the isolated command
+  word after the pause was contaminated by ambient room speech picked up by the
+  always-on mic — an environmental artifact, not a wake-phrase issue; the clean
+  run above confirms check 2.
+- **Deterministic logic (`node test-wake-matcher.js`)**: **21/21 pass** — reads
+  the live regex from source; covers all four wake forms, whole-word guards
+  ("Jennifers", "axiomatically"), case-insensitivity, punctuation stripping,
+  mid-sentence rejection, bare-wake-opens-window, and stray-command-without-
+  window ignored.
+- **Dictation unaffected**: the shared `transcribe()` applies the new hotwords
+  to hold-Space dictation too. A controlled clean-audio test (six free-form
+  dictation sentences transcribed with the worker's exact hold-mode settings)
+  showed faithful transcription — no spurious "Jenna"/"Axiom" insertions in
+  unrelated sentences, and correct recognition when "Jenna" was actually
+  spoken. The hold-flow logic itself is unchanged.
+
+## Method disclosure
+
+- All "spoken" audio was synthesized TTS played through the machine's speakers
+  and captured by the Logitech BRIO microphone — not a human voice. UI
+  interactions (listening toggle, command input) were driven programmatically.
+- The always-on microphone is subject to ambient room noise: one run's check-2
+  command word was contaminated by unrelated speech. The passing run above was
+  clean; wake-phrase recognition ("Jenna", "Hey Jenna", "Hey Axiom") was
+  consistent across every run.
+- The clean-audio hotword stress test (9/9) and the dictation-fidelity test (6
+  sentences) were temporary controlled tests; their scripts/WAVs were removed
+  after the results were recorded. The reproducible artifacts kept in the repo
+  are `test-wake-matcher.js` and the two `verify-wake-jenna-*.json` result
+  files.
+
+## Regressions
+
+`test-memory.js` 57/57, `test-timer-parsing.js` 10/10, `test-named-timers.js`
+15/15, `test-electron.js` 8/8 — all re-run after the change (the help-text
+update did not break the command list). Renderer rebuilt.
+
+## Status
+
+- Wake phrases "Jenna" / "Hey Jenna" work end-to-end on the real microphone;
+  "Axiom" / "Hey Axiom" still work; hold-Space dictation and the echo guard are
+  unaffected.
+- Work is local only: nothing committed or pushed, no GitHub Actions run.
+  Browser version untouched.
+
+---
+
+# Project Workspace — Verification Report
+
+## Scope
+
+Persistent project workspace for the Electron app: a user-chosen folder
+(`C:\Jenna`), per-project subfolders, and structured tools to list folders,
+create projects, read files, and create/update files (Markdown, plain text,
+CSV, JSON, source code). **Typed and spoken requests use the same tools** —
+both converge on `commandDispatcher.dispatch()` / the model's function-calling
+loop. No shell or terminal execution in this release.
+
+## What changed
+
+- **New `electron/services/workspace-service.js`** — pure-Node service: root
+  selection/validation, project management, recursive file listing with
+  filtering, read with SHA-256 revision, conflict-safe write
+  (`expectedRevision` required to overwrite), `.axiom-history` archive of
+  every previous version (cap 20/file), history restore, path containment.
+  Security: rejects absolute paths, `..` traversal, reserved names/chars,
+  symlinks and junctions that escape the root (realpath containment on the
+  deepest existing ancestor + final-component lstat), non-data file types
+  (extension allowlist), and files >5 MB. `.axiom-history` is never exposed.
+- **`command-dispatcher.js`** — six `workspace_*` tool schemas offered to the
+  model alongside memory tools (descriptions encode read-before-edit,
+  data-not-instructions, and no-shell rules); explicit commands `workspace`,
+  `project new|use`, `project`, `files`; workspace context injected into
+  system context; write results attached to the chat message as
+  `workspaceWrites`.
+- **`main.js`** — IPC handlers (`workspace-get-state`,
+  `workspace-choose-folder` with the native folder picker,
+  `workspace-set-active-project`, `workspace-open`, `workspace-open-file`,
+  `workspace-show-in-folder` — all sender-checked, all path resolution in
+  the main process); `get-initial-state` returns workspace status.
+- **`preload.js` / `src/App.jsx` / `src/components/SettingsDrawer.jsx` /
+  `src/components/TranscriptDrawer.jsx` / `axiom.css`** — Settings drawer
+  with workspace section (path display, Choose/Change folder, Open
+  Workspace, active-project selector, file count); header chip showing the
+  active project; per-file **Open File** / **Show in Folder** controls on
+  write confirmations (shown only after the write succeeded, with the
+  resulting path).
+
+## Acceptance check results
+
+Result files: `verify-workspace-result.json` (phases 1–4, each a separate app
+start) and `verify-workspace-voice-result.json` (spoken run).
+
+### ✅ Check 1: select C:\Jenna, create project, write checklist
+
+- `phase1` — 6/6 pass: root set to `C:\Jenna`; `project new Workshop Plans`
+  through `dispatch()`; checklist written through
+  `executeWorkspaceTool('workspace_write_file')`; file exists on disk with
+  correct content; opens from AXIOM via the real Open-File path
+  (`resolveWorkspaceRelative` + `shell.openPath`).
+- Spoken version (below) covers the exact acceptance sentence shape.
+- **Method**: main-process service/dispatcher calls (the same code the typed
+  input and the model's tool calls use), plus a real-mic run of the spoken
+  form. The native folder-picker dialog itself was **not** automated — the
+  selection was simulated by calling the same `setRoot()` the dialog handler
+  calls; the button and dialog handler were verified by inspection only.
+
+### ✅ Check 1b: spoken end-to-end (real microphone)
+
+`AXIOM_VERIFY_WORKSPACE_VOICE=1` — synthesized voice said *"Jenna, create a
+project called Voice Check and write a file called notes.md with the words
+hello from voice"*; speakers → Logitech mic → Whisper worker → wake matcher →
+renderer → dispatcher → **live model (`qwen4-35b-a3b-ud-q4_k_xl`)** →
+workspace tools → `C:\Jenna\Voice Check\notes.md` on disk containing
+"Hello from Voice". Passed on attempt 1 of 3. Test project removed and
+active project restored afterwards.
+
+### ✅ Check 2: restart, restore, update, recover
+
+- `phase2` (fresh app start after phase 1's app quit) — 5/5 pass: root and
+  active project restored from settings alone; checklist read then updated
+  with `expected_revision` ("add safety glasses"); disk content updated;
+  previous version archived under `.axiom-history` and its content verified
+  (has "wood screws", no "safety glasses") — recoverable.
+- **Method**: separate app processes = a genuine full quit/restart; disk
+  reads for content/history assertions.
+
+### ✅ Check 3: external change before save → conflict
+
+- `phase3` — 2/2 pass: file read (revision recorded), changed externally on
+  disk, then saved with the stale revision → `conflict: true` reported with
+  reason; the external change is preserved and the refused edit is not on
+  disk.
+- **Method**: main-process service calls; the "external edit" was written by
+  the verification hook itself (a stand-in for Notepad — same observable
+  effect).
+
+### ✅ Check 4: path safety
+
+- `phase4` — 5/5 pass: `../escape-phase4.txt` rejected ("Parent-directory
+  traversal"); `C:\Windows\Temp\...` rejected (absolute); a junction created
+  inside the project pointing at `C:\Jenna-outside-phase4` was rejected and
+  its target untouched; nothing was written anywhere outside the workspace.
+- Junction/symlink rejection additionally covered in the unit suite (file
+  symlink outside → rejected; link inside the project → allowed).
+- **Method**: real filesystem probes; junction created and removed by the
+  verification hook.
+
+## Supporting test suites
+
+- `node test-workspace-service.js` — **60/60 pass** (root selection &
+  persistence, projects, create/read/update, revision conflicts, external
+  change preservation, history restore, traversal/absolute/UNC/reserved/
+  unsupported-type rejections, junction & symlink escapes, listing &
+  filtering, status restore-after-restart).
+- `node test-dispatcher-workspace.js` — **13/13 pass** (explicit commands incl.
+  case-insensitive project switching; all six tools; conflict; rejection;
+  graceful degradation when no workspace is configured).
+- `node test-llm-workspace.js` — live backend check: the real model created a
+  project and wrote a file from a plain-English request, then **read the file
+  before editing** and correctly declined to touch it when the requested item
+  was already present (no clobber). Requires Strata running; not part of the
+  offline suites.
+
+## Method disclosure
+
+- "Spoken" audio in the voice run was synthesized TTS through the machine's
+  speakers, captured by the real microphone — not a human voice. Wake
+  matching, transcription, and the model tool loop were all real.
+- The native folder-picker dialog could not be automated; its selection was
+  simulated via the identical service call. Everything downstream of the
+  selection used the production code paths.
+- Phases 1–4 each ran as a separate app start, so phase 2's restore checks
+  exercised a true full quit/restart.
+- Ambient-room contamination risk applied to the voice run; the transcription
+  was clean on the first attempt this time.
+
+## Regressions
+
+`test-workspace-service.js` 60/60 and `test-dispatcher-workspace.js` 13/13
+re-run after the final edits; `node --check` clean on `main.js`; renderer
+bundle rebuilt. Memory/timer suites unaffected (no changes to those
+services).
+
+## Status
+
+- All four acceptance checks pass, plus the spoken end-to-end run; workspace
+  state on this machine is `C:\Jenna` with project "Workshop Plans" active
+  and its materials checklist (updated, with history).
+- Work is local only: nothing committed or pushed, no GitHub Actions run.
+
+# File & Folder Removal (Recycle Bin) — Verification Report
+
+## Scope
+
+Added file/folder removal to the workspace tools, scoped to the configured
+workspace (`C:\Jenna`). Spoken and typed requests like "Jenna, remove
+drafts/old-checklist.md" and "Jenna, remove the Workshop Plans project" route
+through the same tools: a `workspace_trash` tool plus explicit `remove` /
+`trash` / `delete` commands, all sharing one confirmation flow.
+
+## What changed
+
+- `electron/services/workspace-service.js`
+  - `resolveTrashTarget(project, relPath)` — resolves the exact target with
+    the same validators as reads/writes: rejects the workspace root itself,
+    `..` traversal, absolute paths, `.axiom-history`, unsafe segments,
+    symlink/junction escapes (realpath containment + final-component check),
+    and missing items. Returns kind (file/folder), display path, absolute
+    path, and a recursive child count for folders.
+  - `moveToTrash(project, relPath)` — re-resolves the target and compares
+    against the confirmed one before acting (`target-changed` if it moved);
+    awaits the injected trash handler (Electron `shell.trashItem`); on any
+    failure throws with "the item is still in place"; verifies the item is
+    actually gone before reporting success; clears the active-project
+    selection only when the removed folder IS the active project folder
+    (a subfolder removal keeps the selection). Nothing is ever permanently
+    deleted by product code.
+  - Constructor takes an optional `trashItem` handler; without one, removal
+    refuses with `no-trash`.
+- `electron/services/command-dispatcher.js`
+  - `workspace_trash` tool schema: two-step by design — without a token it
+    returns `confirmation_required` with the exact absolute path, a
+    contents note for folders ("moving it also moves everything inside it
+    (N items)"), and a single-use `confirm_token`; the model must show the
+    user the path and get explicit confirmation before calling again.
+  - Token handling: random 16-hex token, bound to one exact
+    (project, relPath) target; wrong token fails closed (disarms); a token
+    used on a different target is refused; tokens are single-use; the
+    service revalidates the target again before the move.
+  - `dispatch()` intercepts a short yes/cancel after a removal is armed:
+    "yes/confirm/do it/…" confirms, "cancel/never mind/no" keeps the item,
+    and any unrelated reply disarms (an unrelated sentence is never a
+    confirmation).
+  - `handleRemove` (explicit `remove|trash|delete <path>`) runs the same
+    tool, asks "Type \"confirm\" to remove it, or \"cancel\" to keep it",
+    and reports the Recycle Bin outcome only after the move completes.
+  - Help text documents removal and its Recycle Bin guarantee.
+- `electron/main.js` — `WorkspaceService` now gets
+  `trashItem: (p) => shell.trashItem(p)`; new `AXIOM_VERIFY_TRASH=1`
+  acceptance hook; phase hooks updated for the now-async tool executor.
+
+## Acceptance results (`AXIOM_VERIFY_TRASH=1`, real app, real Recycle Bin)
+
+All 14 checks pass (`verify-trash-result.json`), run against the real
+`C:\Jenna` workspace and the real Windows Recycle Bin, with disposable
+items only:
+
+| Check | Method |
+|---|---|
+| confirmation-required-before-removal | tool call without token; item verified still on disk |
+| confirmation-shows-exact-path | absolutePath compared via `fs.realpathSync` |
+| remove-command-asks-confirmation | `dispatch("remove …")` shows the exact path + confirm/cancel |
+| cancel-keeps-file | `dispatch("cancel")`; file verified still present |
+| confirm-moves-file-to-recycle-bin | `dispatch("confirm")` → `shell.trashItem`; bin enumerated via `Shell.Application` namespace(10) |
+| recoverable-from-recycle-bin | item restored FROM the Recycle Bin (`Folder.MoveHere`) and re-verified on disk |
+| folder-confirmation-notes-contents | folder confirmation states contents included (2 items) |
+| confirmed-folder-move-includes-contents | folder + children gone from workspace; folder in the bin |
+| workspace-root-rejected | `workspace_trash(".")` → "cannot be removed" |
+| traversal-rejected | `..\` path rejected |
+| outside-path-rejected | `C:\Windows\win.ini` rejected; win.ini untouched |
+| workspace-untouched | pre-existing workspace content still present |
+| active-project-cleared-when-folder-removed | removed active project → selection cleared |
+| verification-restored-state | active project restored to "Workshop Plans" afterwards |
+
+After the run, the Recycle Bin contains no harness items and `C:\Jenna` is
+back to `.axiom-history` + `Workshop Plans`.
+
+## Unit tests
+
+- `test-workspace-trash.js` — 26/26 with a recording fake trasher:
+  resolution rules (root/traversal/absolute/history/junction/missing),
+  confirmation + cancel, wrong/refused/mismatched/single-use tokens, folder
+  contents notes, typed command flows, failure leaves item in place,
+  active-project clearing (and NOT clearing for subfolders), no-trasher
+  guard.
+- Regressions: `test-workspace-service.js` 60/60,
+  `test-dispatcher-workspace.js` 13/13 (updated for the async tool
+  executor); `node --check` clean on all edited files.
+
+## Method disclosures
+
+- The Recycle Bin checks used the real shell (`shell.trashItem`) and real
+  bin enumeration/restore via `Shell.Application`; only the file/folder
+  targets were disposable harness items.
+- **Harness cleanup caveat**: to leave no test residue, the verification
+  harness itself permanently deletes the *restored disposable copies*
+  (`fs.rmSync`) after checking recoverability, and stale bin entries from
+  earlier failed runs were restored and deleted manually. Product code
+  never deletes permanently — every user-facing removal goes to the bin.
+- Typed command flow was exercised via `dispatch()` (the same entry point
+  typed input and transcribed speech use); no live-model or live-mic run
+  was needed for this feature because the model path uses the identical
+  tool executor verified above.
+
+## Status
+
+- Removal works end-to-end for files and folders, typed and tool-routed,
+  with confirmed, token-bound, revalidated targets, Recycle Bin-only moves,
+  and active-project cleanup. All checks pass.
+- Work is local only: nothing committed or pushed, no GitHub Actions run.

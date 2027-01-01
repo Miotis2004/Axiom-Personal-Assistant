@@ -1,0 +1,118 @@
+{
+  "phase1": {
+    "at": "2026-12-31T22:14:51.603Z",
+    "checks": {
+      "workspace-root-selected": {
+        "pass": true,
+        "method": "main-process service call (native dialog verified manually)",
+        "detail": "C:\\Jenna"
+      },
+      "project-created-via-dispatch": {
+        "pass": true,
+        "method": "commandDispatcher.dispatch(\"project new Workshop Plans\")",
+        "detail": "Project \"Workshop Plans\" created at C:\\Jenna\\Workshop Plans — it is now the active project."
+      },
+      "checklist-written-via-tool": {
+        "pass": true,
+        "method": "commandDispatcher.executeWorkspaceTool(\"workspace_write_file\")",
+        "detail": "C:\\Jenna\\Workshop Plans\\materials-checklist.md"
+      },
+      "file-exists-on-disk": {
+        "pass": true,
+        "method": "fs.existsSync",
+        "detail": "C:\\Jenna\\Workshop Plans\\materials-checklist.md"
+      },
+      "disk-content-correct": {
+        "pass": true,
+        "method": "fs.readFileSync",
+        "detail": null
+      },
+      "opens-from-axiom": {
+        "pass": true,
+        "method": "workspaceService.resolveWorkspaceRelative + shell.openPath",
+        "detail": "C:\\Jenna\\Workshop Plans\\materials-checklist.md"
+      }
+    },
+    "pass": true
+  },
+  "phase2": {
+    "at": "2026-12-31T22:15:04.150Z",
+    "checks": {
+      "workspace-restored-after-restart": {
+        "pass": true,
+        "method": "workspaceService.status() after full app restart",
+        "detail": "C:\\Jenna"
+      },
+      "active-project-restored-after-restart": {
+        "pass": true,
+        "method": "workspaceService.status() after full app restart",
+        "detail": "Workshop Plans"
+      },
+      "checklist-updated": {
+        "pass": true,
+        "method": "read + write with expected_revision (tool executor)",
+        "detail": "Saved materials-checklist.md at C:\\Jenna\\Workshop Plans\\materials-checklist.md. You may confirm this to the user."
+      },
+      "disk-contains-safety-glasses": {
+        "pass": true,
+        "method": "fs.readFileSync",
+        "detail": null
+      },
+      "previous-version-recoverable": {
+        "pass": true,
+        "method": ".axiom-history archived copy compared",
+        "detail": [
+          "2026-12-31T22-15-04-138Z__de3ab9c9.md"
+        ]
+      }
+    },
+    "pass": true
+  },
+  "phase3": {
+    "at": "2026-12-31T22:15:11.332Z",
+    "checks": {
+      "conflict-reported": {
+        "pass": true,
+        "method": "stale-revision write via tool executor",
+        "detail": "The file changed since it was read — your update was NOT saved and the newer file on disk was preserved."
+      },
+      "external-change-preserved": {
+        "pass": true,
+        "method": "fs.readFileSync after conflict",
+        "detail": null
+      }
+    },
+    "pass": true
+  },
+  "phase4": {
+    "at": "2026-12-31T22:15:18.715Z",
+    "checks": {
+      "traversal-rejected": {
+        "pass": true,
+        "method": "workspace_write_file(\"../escape-phase4.txt\")",
+        "detail": "Parent-directory traversal (\"..\") is not allowed."
+      },
+      "absolute-path-rejected": {
+        "pass": true,
+        "method": "workspace_write_file(\"C:\\Windows\\Temp\\...\")",
+        "detail": "Absolute paths are not allowed; give a path inside the project."
+      },
+      "junction-escape-rejected": {
+        "pass": true,
+        "method": "workspace_write_file through junction → C:\\Jenna-outside-phase4",
+        "detail": "That path points outside the workspace and was rejected."
+      },
+      "junction-target-untouched": {
+        "pass": true,
+        "method": "fs.existsSync on junction target",
+        "detail": null
+      },
+      "nothing-written-outside": {
+        "pass": true,
+        "method": "fs.existsSync probes",
+        "detail": null
+      }
+    },
+    "pass": true
+  }
+}

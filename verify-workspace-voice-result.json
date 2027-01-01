@@ -1,0 +1,19 @@
+{
+  "at": "2026-12-31T22:18:26.691Z",
+  "attempts": [
+    {
+      "attempt": 1,
+      "heard": [
+        "Jenna, Create a Project Called Voice Check and Write a File Called Notes.MD with the words Hello from Voice."
+      ],
+      "transcribed": true,
+      "dispatched": "Create a Project Called Voice Check and Write a File Called Notes.MD with the words Hello from Voice.",
+      "fileOnDisk": true,
+      "fileContent": "Hello from Voice"
+    }
+  ],
+  "enableListening": true,
+  "muted": true,
+  "pass": true,
+  "cleanedUp": true
+}

@@ -52,6 +52,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
     setAutoCapture: (enabled) => ipcRenderer.invoke('memory-set-auto-capture', enabled)
   },
   
+  // Project workspace (paths are validated in the main process; the
+  // renderer only ever sends strings)
+  workspace: {
+    getState: () => ipcRenderer.invoke('workspace-get-state'),
+    chooseFolder: () => ipcRenderer.invoke('workspace-choose-folder'),
+    setActiveProject: (name) => ipcRenderer.invoke('workspace-set-active-project', name),
+    openFolder: () => ipcRenderer.invoke('workspace-open'),
+    openFile: (relPath) => ipcRenderer.invoke('workspace-open-file', relPath),
+    showInFolder: (relPath) => ipcRenderer.invoke('workspace-show-in-folder', relPath)
+  },
+
   // Voice control events from main process
   onToggleListening: (callback) => {
     const listener = (_event, enabled) => callback(enabled);

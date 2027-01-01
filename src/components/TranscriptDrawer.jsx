@@ -10,9 +10,17 @@ function TranscriptDrawer({ isOpen, messages, onClose }) {
     }
   }, [isOpen, messages]);
 
+  // Keep focus inside the drawer while it is open (the button that opened it
+  // hands focus over here). tabIndex="-1" makes the aside focusable without
+  // entering the Tab order.
+  useEffect(() => {
+    if (isOpen) drawerRef.current?.focus({ preventScroll: true });
+  }, [isOpen]);
+
   return (
     <aside 
       ref={drawerRef}
+      tabIndex={-1}
       className={`transcript-drawer ${isOpen ? 'open' : 'closed'}`}
     >
       <div className="drawer-header">
@@ -37,6 +45,29 @@ function TranscriptDrawer({ isOpen, messages, onClose }) {
                 </span>
               </div>
               <div className="message-text">{msg.text}</div>
+              {msg.data?.workspaceWrites?.length > 0 && (
+                <div className="file-controls">
+                  {msg.data.workspaceWrites.map((f, i) => (
+                    <div key={`${f.path}-${i}`} className="file-control-row" title={f.absolutePath}>
+                      <span className="file-control-name">
+                        {f.created ? '📄 created' : '💾 saved'} {f.path}
+                      </span>
+                      <button
+                        className="btn small ghost"
+                        onClick={() => window.electronAPI.workspace.openFile(f.path)}
+                      >
+                        Open File
+                      </button>
+                      <button
+                        className="btn small ghost"
+                        onClick={() => window.electronAPI.workspace.showInFolder(f.path)}
+                      >
+                        Show in Folder
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           ))
         )}

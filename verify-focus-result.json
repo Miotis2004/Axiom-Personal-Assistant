@@ -1,0 +1,74 @@
+{
+  "at": "2026-12-31T19:18:48.079Z",
+  "steps": {
+    "enableClick": true,
+    "focusAfterEnableClick": {
+      "tag": "MAIN",
+      "cls": "console-main console-main--focus",
+      "text": "OFFLINEWAITINGLISTENINGPROCESSINGSPEAKIN",
+      "inDrawer": false,
+      "isSurface": true
+    },
+    "bannerDuringHold": "● Recording · release Space to send",
+    "dictation": {
+      "dispatchCount": 1,
+      "dispatchedInput": "A Dictated Message Recorded Right After Clicking The Enable Listening Button",
+      "bannerAfter": null
+    },
+    "inputSpaces": {
+      "focus": {
+        "tag": "INPUT",
+        "cls": "command-input",
+        "text": "",
+        "inDrawer": false,
+        "isSurface": false
+      },
+      "bannerDuring": null,
+      "value": "a b",
+      "domValue": "a b",
+      "newDispatches": 0
+    },
+    "buttonActivation": {
+      "muteBefore": {
+        "text": "Mute",
+        "pressed": "false"
+      },
+      "muteAfter": {
+        "text": "Unmute",
+        "pressed": "true"
+      },
+      "focusAfter": {
+        "tag": "BUTTON",
+        "cls": "ctrl-btn",
+        "text": "Unmute",
+        "inDrawer": false,
+        "isSurface": false
+      },
+      "bannerDuring": null
+    },
+    "keyboardClickFocus": {
+      "tag": "BUTTON",
+      "cls": "ctrl-btn",
+      "text": "Preview Voice",
+      "inDrawer": false,
+      "isSurface": false
+    },
+    "transcriptClick": true,
+    "focusWithDrawerOpen": {
+      "tag": "ASIDE",
+      "cls": "transcript-drawer open",
+      "text": "Conversation Transcript✕AXIOM11:18:48 AM",
+      "inDrawer": true,
+      "isSurface": false
+    },
+    "drawerCloseClick": true,
+    "focusAfterDrawerClose": {
+      "tag": "MAIN",
+      "cls": "console-main console-main--focus",
+      "text": "OFFLINEWAITINGLISTENINGPROCESSINGSPEAKIN",
+      "inDrawer": false,
+      "isSurface": true
+    }
+  },
+  "pass": true
+}

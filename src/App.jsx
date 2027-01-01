@@ -1,8 +1,9 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import StatusRing from './components/StatusRing';
 import Captions from './components/Captions';
 import TranscriptDrawer from './components/TranscriptDrawer';
 import MemoryDrawer from './components/MemoryDrawer';
+import SettingsDrawer from './components/SettingsDrawer';
 import CommandInput from './components/CommandInput';
 import useDesktopVoice from './hooks/useDesktopVoice';
 
@@ -10,6 +11,8 @@ function App() {
   const [state, setState] = useState('off');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [workspace, setWorkspace] = useState(null);
   const [messages, setMessages] = useState([]);
   const [currentUtterance, setCurrentUtterance] = useState('');
   const [latestReply, setLatestReply] = useState('');
@@ -38,6 +41,11 @@ function App() {
         setModelId(initial.model);
       }
 
+      // Workspace status (selected folder + active project) survives restarts
+      if (initial.workspace) {
+        setWorkspace(initial.workspace);
+      }
+
       // Add a welcome message
       const welcomeMsg = {
         id: Date.now(),
@@ -63,6 +71,51 @@ function App() {
       setLatestReply(alertMsg.text);
       setTimerAnnouncement({ text: 'Timer complete: ' + data.name });
     });
+  }, []);
+
+  // --- Focus management for pointer clicks on console buttons ------------
+  // After a real mouse click on a console button, move focus to the neutral
+  // console surface inside <main> (tabIndex="-1"), so the user can hold Space
+  // to dictate immediately after clicking e.g. "Enable Listening" without an
+  // extra click. Keyboard-activated clicks (Enter/Space on a focused control)
+  // carry detail === 0 and keep focus on the control, so normal Tab
+  // navigation and Space activation keep working. Buttons that open a drawer
+  // hand focus into the drawer (the drawer components focus themselves on
+  // open) and keep it there while open; closing via the drawer's own buttons
+  // or its toggle hands focus back to the neutral surface. Focus is never
+  // moved to the command input.
+  const consoleFrameRef = useRef(null);
+  const consoleSurfaceRef = useRef(null);
+
+  useEffect(() => {
+    const root = consoleFrameRef.current;
+    if (!root) return;
+    const onClick = (event) => {
+      if (!event.detail) return; // keyboard activation: keep focus on the control
+      const btn = event.target.closest('button');
+      if (!btn || !root.contains(btn)) return;
+      // Clicks inside a drawer keep focus inside that drawer — except the
+      // drawer's own close button, which closes it: focus returns to the
+      // neutral surface.
+      if (btn.closest('.transcript-drawer, .memory-drawer, .settings-drawer') && !btn.classList.contains('close-btn')) {
+        return;
+      }
+      const drawerToggle = btn.getAttribute('data-drawer-toggle');
+      if (drawerToggle) {
+        const openSelector = drawerToggle === 'transcript'
+          ? '.transcript-drawer.open'
+          : drawerToggle === 'memory'
+            ? '.memory-drawer.open'
+            : '.settings-drawer.open';
+        // Opening: the drawer takes focus (its own effect). Closing: return
+        // focus to the neutral surface below.
+        if (!root.querySelector(openSelector)) return;
+      }
+      const surface = consoleSurfaceRef.current;
+      if (surface) surface.focus({ preventScroll: true });
+    };
+    root.addEventListener('click', onClick);
+    return () => root.removeEventListener('click', onClick);
   }, []);
 
   const handleCommand = useCallback(async (command) => {
@@ -100,12 +153,21 @@ function App() {
           id: Date.now() + 1,
           role: 'axiom',
           text: replyText,
-          timestamp: new Date().toISOString()
+          timestamp: new Date().toISOString(),
+          data: response.result.data || null
         };
         setMessages(prev => [...prev, axiomMsg]);
         setLatestReply(replyText);
         speakRef.current(replyText);
         setState('off');
+
+        // Keep workspace status fresh (project/file changes made via voice
+        // or typed commands, including the AI's file tools).
+        if (response.result.data?.workspace || response.result.data?.workspaceWrites) {
+          window.electronAPI.workspace.getState()
+            .then(res => { if (res.success) setWorkspace(res.workspace); })
+            .catch(() => {});
+        }
       } else {
         // Surface the error in UI
         const errorText = `Error: ${response.error}`;
@@ -140,7 +202,7 @@ function App() {
   }, []);
 
   return (
-    <div className="console-frame">
+    <div className="console-frame" ref={consoleFrameRef}>
       <header className="console-header">
         <h1>AXIOM</h1>
         {modelId && (
@@ -148,6 +210,17 @@ function App() {
             🤖 {modelId}
           </span>
         )}
+        <button
+          className={`workspace-chip ${workspace?.activeProject ? '' : 'workspace-chip--empty'}`}
+          onClick={() => setSettingsOpen(true)}
+          title={workspace?.configured
+            ? `Workspace: ${workspace.root}${workspace.activeProject ? ` · Project: ${workspace.activeProject}` : ' · No active project'}`
+            : 'No workspace folder selected — open Settings to choose one'}
+        >
+          📁 {workspace?.configured
+            ? (workspace.activeProject || 'no project')
+            : 'no workspace'}
+        </button>
         <div className="header-controls">
           {window.electronAPI?.nativeSpeech && (
             <>
@@ -181,17 +254,28 @@ function App() {
           )}
           <button 
             className="ctrl-btn" 
+            data-drawer-toggle="transcript"
             onClick={() => setDrawerOpen(!drawerOpen)}
           >
             📜 {drawerOpen ? 'hide transcript' : 'transcript'}
           </button>
           <button 
             className="ctrl-btn" 
+            data-drawer-toggle="memory"
             onClick={() => setMemoryOpen(!memoryOpen)}
             aria-pressed={memoryOpen}
             title="Open the memory panel"
           >
             🧠 {memoryOpen ? 'hide memory' : 'memory'}
+          </button>
+          <button 
+            className="ctrl-btn" 
+            data-drawer-toggle="settings"
+            onClick={() => setSettingsOpen(!settingsOpen)}
+            aria-pressed={settingsOpen}
+            title="Open settings (workspace folder)"
+          >
+            ⚙️ {settingsOpen ? 'hide settings' : 'settings'}
           </button>
         </div>
       </header>
@@ -212,7 +296,11 @@ function App() {
         </div>
       )}
 
-      <main className={voice.listening ? 'console-main console-main--focus' : 'console-main'}>
+      <main
+        ref={consoleSurfaceRef}
+        tabIndex={-1}
+        className={voice.listening ? 'console-main console-main--focus' : 'console-main'}
+      >
         <StatusRing state={state === 'processing' ? state : voice.status} />
         
         {voice.listening ? (
@@ -253,6 +341,13 @@ function App() {
       <MemoryDrawer 
         isOpen={memoryOpen}
         onClose={() => setMemoryOpen(false)}
+      />
+
+      <SettingsDrawer
+        isOpen={settingsOpen}
+        workspace={workspace}
+        onClose={() => setSettingsOpen(false)}
+        onWorkspaceChange={setWorkspace}
       />
     </div>
   );

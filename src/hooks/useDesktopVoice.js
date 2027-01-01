@@ -274,7 +274,7 @@ export default function useDesktopVoice(onCommand) {
       }
       if (kind !== 'result' || utterance.current || Date.now() < ignoreUntil.current) return;
       const spoken = text.trim();
-      const wake = /^(?:hey[ ,]+)?axiom\b[\s,.:!?-]*/i.exec(spoken);
+      const wake = /^(?:hey[ ,]+)?(?:axiom|jenna)\b[\s,.:!?-]*/i.exec(spoken);
       if (!wake && !wakeTimeout.current) return;
       const input = wake ? spoken.slice(wake[0].length).trim() : spoken;
       resetWake();

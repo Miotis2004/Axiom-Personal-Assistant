@@ -1,0 +1,76 @@
+{
+  "at": "2026-12-31T22:40:12.276Z",
+  "pass": true,
+  "checks": {
+    "confirmation-required-before-removal": {
+      "pass": true,
+      "method": "workspace_trash without confirm_token (tool executor)",
+      "detail": "C:\\Jenna\\Trash Verify\\disposable.md"
+    },
+    "confirmation-shows-exact-path": {
+      "pass": true,
+      "method": "absolutePath compared via fs.realpathSync",
+      "detail": "C:\\Jenna\\Trash Verify\\disposable.md"
+    },
+    "remove-command-asks-confirmation": {
+      "pass": true,
+      "method": "commandDispatcher.dispatch(\"remove ...\")",
+      "detail": "Before I remove anything — this will be moved to the Recycle Bin (recoverable):\nC:\\Jenna\\Trash Verify\\disposable.md\nType \"confirm\" to remove it, or \"cancel\" to keep it."
+    },
+    "cancel-keeps-file": {
+      "pass": true,
+      "method": "dispatch(\"cancel\")",
+      "detail": "Okay — nothing was removed."
+    },
+    "confirm-moves-file-to-recycle-bin": {
+      "pass": true,
+      "method": "dispatch(\"remove ...\") + dispatch(\"confirm\") via shell.trashItem; Recycle Bin enumerated via Shell.Application namespace(10)",
+      "detail": "Moved Trash Verify/disposable.md to the Recycle Bin (C:\\Jenna\\Trash Verify\\disposable.md). It is recoverable from there."
+    },
+    "recoverable-from-recycle-bin": {
+      "pass": true,
+      "method": "Shell.Application Folder.MoveHere restore (Restore-verb fallback included), polled",
+      "detail": "DONE"
+    },
+    "folder-confirmation-notes-contents": {
+      "pass": true,
+      "method": "workspace_trash on a folder (tool executor)",
+      "detail": "This is a folder — moving it to the Recycle Bin also moves everything inside it (2 items)."
+    },
+    "confirmed-folder-move-includes-contents": {
+      "pass": true,
+      "method": "tool executor + confirm_token; Recycle Bin enumeration",
+      "detail": null
+    },
+    "workspace-root-rejected": {
+      "pass": true,
+      "method": "workspace_trash(\".\")",
+      "detail": "The workspace folder itself cannot be removed — pick a file or project inside it."
+    },
+    "traversal-rejected": {
+      "pass": true,
+      "method": "workspace_trash(\"..\\\\...\")",
+      "detail": "Parent-directory traversal (\"..\") is not allowed."
+    },
+    "outside-path-rejected": {
+      "pass": true,
+      "method": "workspace_trash(\"C:\\Windows\\win.ini\")",
+      "detail": "Absolute paths are not allowed; give a path inside the workspace."
+    },
+    "workspace-untouched": {
+      "pass": true,
+      "method": "existing workspace content still present",
+      "detail": null
+    },
+    "active-project-cleared-when-folder-removed": {
+      "pass": true,
+      "method": "tool executor + confirm_token on the active project folder",
+      "detail": "active=null"
+    },
+    "verification-restored-state": {
+      "pass": true,
+      "method": "setActiveProject + harness cleanup",
+      "detail": "Workshop Plans"
+    }
+  }
+}

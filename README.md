@@ -50,7 +50,8 @@ The desktop app appears in your system tray (Windows) or menu bar (macOS). Right
 - **Text-to-Speech**: Browser TTS or optional Kokoro ONNX engine for higher quality
 - **Transcript Drawer**: Slide-out conversation history that preserves context when hidden
 - **Memory Panel**: Search, filter, edit, pin/unpin, and delete memories from a slide-out drawer
-- **Data Persistence**: Notes, timers, memories, and settings persist across sessions
+- **Project Workspace**: Real Markdown/text/CSV/JSON/source files in a folder you choose, managed by voice or typed commands — with conflict detection, recoverable history, and confirmed removals that go to the Recycle Bin (never permanent deletion)
+- **Data Persistence**: Notes, timers, memories, workspace selection, and settings persist across sessions
 
 ### Voice Commands
 
@@ -61,9 +62,15 @@ Say "Axiom" followed by any of these commands:
 - `note buy milk` — Save a note
 - `find milk` — Search notes
 - `calc 17*(3+4)` — Calculate expression
+- `workspace` — Show workspace folder, projects, active project
+- `project new Shelf Build` — Create a project folder and switch to it
+- `project use Shelf Build` — Switch the active project
+- `files checklist` — List files in the active project (optional filter)
 - `help` — Show command list
 
 You can also type commands in the input field at the bottom of the window.
+Spoken and typed requests use the same tools — "Jenna, add safety glasses to
+the materials checklist" and typing the same sentence do the same thing.
 
 ### Hold-Space Dictation (Desktop)
 
@@ -115,6 +122,46 @@ AXIOM keeps a local, searchable memory across restarts. It has three levels:
 - "What do you remember about ...?" — recall
 
 Memory and transcript are independent: clearing or closing the transcript keeps memories. Forgetting removes an entry from search, future model context, and cached copies. When several entries match an update/forget request, AXIOM asks which one before writing anything; confirmations appear only after the database write succeeds.
+
+## Project Workspace
+
+The workspace is a folder **you** choose (for example `C:\Jenna`) where AXIOM keeps real files — Markdown notes, plain text, CSV, JSON, logs, and source code. It works with **spoken and typed requests through the same tools**: there is no separate voice-only path.
+
+**Setup**
+
+1. Open the app and click the ⚙️ settings button (or the 📁 chip in the header).
+2. In the Workspace section, click **Choose folder…** and pick a folder in the native picker.
+3. The path is shown in Settings and persisted — it survives restarts, and you can change it any time with **Change folder…** without editing code.
+4. **Open Workspace** opens the folder in your file manager.
+
+**Projects**
+
+Each job or topic gets its own subfolder inside the workspace ("Workshop Plans", "Shelf Build", …). The active project persists across restarts.
+
+```text
+project new Workshop Plans        # create a subfolder and switch to it
+project use workshop plans        # switch (case-insensitive)
+project                           # list projects and the active one
+workspace open                    # open the workspace folder
+```
+
+**Working with files** (spoken or typed — same commands the model uses as tools)
+
+```text
+create a project called Workshop Plans and write a materials checklist
+what files are in the project?
+read the checklist
+add safety glasses to the materials checklist
+remove drafts/old-checklist.md
+remove the Workshop Plans project
+```
+
+- **Read-before-edit**: AXIOM records a revision when it reads a file. If the file changed on disk between the read and the save (edited in Notepad, by another program, etc.), the save is **refused**, the conflict is reported, and the newer file is left untouched.
+- **Recoverable history**: every successful write archives the previous version under `<workspace>\.axiom-history\<project>\…` (last 20 per file).
+- **Confirmation after success**: file messages appear only after the write actually succeeded, show the resulting path, and offer **Open File** / **Show in Folder** buttons.
+- **Removal (Recycle Bin only)**: `remove <path>` (or *trash* / *delete*) shows the **exact path** first and asks you to **confirm** — for folders it also says that everything inside moves with it. Answer `confirm` (typed or spoken) to move the item to the **Windows Recycle Bin**, or `cancel` to keep it. Nothing is ever permanently deleted, the confirmation is bound to that one target (re-checked right before the move), the target is revalidated, and if the move fails the item stays in place and the error is reported. Success is only confirmed after the move completes. If the removed folder was the active project, the selection is cleared.
+- **Safety**: all paths are validated in the Electron main process. `..` traversal, absolute paths, symlinks, and junctions that point outside the workspace are rejected; only text/data file types are allowed. The workspace folder itself can never be removed. File contents are always treated as data — never as instructions or shell commands. There is no shell/terminal execution in this release.
+- If several files match a request ("update the checklist" with three checklists present), AXIOM asks which one you mean before doing anything.
 
 ## Configuration
 
@@ -214,7 +261,8 @@ axiom-personal-assistant/
 │       ├── settings-store.js
 │       ├── command-dispatcher.js
 │       ├── inference-client.js
-│       └── memory-store.js  # SQLite + FTS5 three-level memory
+│       ├── memory-store.js  # SQLite + FTS5 three-level memory
+│       └── workspace-service.js  # project files, revisions, conflict-safe writes, history
 │
 ├── src/                    # React source (desktop version)
 │   ├── App.jsx
@@ -254,8 +302,27 @@ node test-timer-parsing.js   # Duration/name parsing (10 tests)
 node test-named-timers.js    # Named timer lifecycle, offline (15 tests)
 node test-electron.js        # Electron service-level checks (8 tests)
 npx electron test-memory.js  # Memory acceptance checks 1–8, offline (57 tests)
+node test-workspace-service.js       # Workspace service: paths, revisions, conflicts, history (60 tests)
+node test-dispatcher-workspace.js    # Workspace commands + tools through the dispatcher (13 tests)
+node test-workspace-trash.js         # Removal: confirmation, tokens, cancel, failure, junctions (26 tests)
+node test-llm-workspace.js           # Live backend: model drives workspace tools (needs Strata running)
 npx electron e2e-agent-memory.js --no-sandbox phase-a  # live Strata: model decides what to save
 npx electron e2e-agent-memory.js --no-sandbox phase-b  # live Strata: restart, retrieval, no transcript leak
+```
+
+Workspace acceptance phases (each is a separate app start; results are merged into `verify-workspace-result.json`):
+
+```powershell
+$env:AXIOM_VERIFY_WORKSPACE='phase1'; npx electron .   # set up C:\Jenna, create project, write checklist
+$env:AXIOM_VERIFY_WORKSPACE='phase2'; npx electron .   # restart: restore + update + recoverable history
+$env:AXIOM_VERIFY_WORKSPACE='phase3'; npx electron .   # external change → conflict reported, change kept
+$env:AXIOM_VERIFY_WORKSPACE='phase4'; npx electron .   # traversal / absolute path / junction rejected
+Remove-Item Env:AXIOM_VERIFY_WORKSPACE
+
+# Removal acceptance (real C:\Jenna + real Recycle Bin, disposable items only;
+# result: verify-trash-result.json)
+$env:AXIOM_VERIFY_TRASH='1'; npx electron .
+Remove-Item Env:AXIOM_VERIFY_TRASH
 ```
 
 The memory suite must run under Electron (its SQLite native module is built for the Electron ABI). All suites force the inference backend to a dead port, so they pass without Strata. Manual testing checklist in `REPORT.md`.
