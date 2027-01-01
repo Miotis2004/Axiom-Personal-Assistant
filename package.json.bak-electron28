@@ -1,0 +1,75 @@
+{
+  "name": "axiom-desktop",
+  "version": "1.0.0",
+  "description": "AXIOM — local desktop assistant with voice control",
+  "main": "electron/main.js",
+  "scripts": {
+    "dev": "concurrently \"npm run build:watch\" \"wait-on http://localhost:3000 && electron .\"",
+    "build": "webpack --mode production",
+    "build:watch": "webpack --mode development --watch",
+    "start": "electron .",
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder"
+  },
+  "build": {
+    "appId": "com.axiom.desktop",
+    "productName": "AXIOM",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "electron/**/*",
+      "dist/**/*",
+      "node_modules/**/*",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "**/*.node"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.ico"
+    },
+    "mac": {
+      "target": "dmg",
+      "icon": "build/icon.icns",
+      "category": "public.app-category.productivity"
+    },
+    "linux": {
+      "target": "AppImage",
+      "icon": "build/icon.png"
+    }
+  },
+  "keywords": [
+    "assistant",
+    "voice",
+    "ai",
+    "desktop"
+  ],
+  "author": "",
+  "license": "MIT",
+  "devDependencies": {
+    "@babel/core": "^7.23.0",
+    "@babel/preset-env": "^7.23.0",
+    "@babel/preset-react": "^7.22.0",
+    "babel-loader": "^9.1.0",
+    "concurrently": "^8.2.0",
+    "css-loader": "^6.8.0",
+    "electron": "^28.0.0",
+    "electron-builder": "^24.6.0",
+    "html-webpack-plugin": "^5.5.0",
+    "style-loader": "^3.3.0",
+    "wait-on": "^7.2.0",
+    "webpack": "^5.89.0",
+    "webpack-cli": "^5.1.0"
+  },
+  "dependencies": {
+    "better-sqlite3": "^9.6.0",
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0"
+  },
+  "allowScripts": {
+    "electron@28.3.3": true,
+    "better-sqlite3@9.6.0": true
+  }
+}

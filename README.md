@@ -51,7 +51,10 @@ The desktop app appears in your system tray (Windows) or menu bar (macOS). Right
 - **Transcript Drawer**: Slide-out conversation history that preserves context when hidden
 - **Memory Panel**: Search, filter, edit, pin/unpin, and delete memories from a slide-out drawer
 - **Project Workspace**: Real Markdown/text/CSV/JSON/source files in a folder you choose, managed by voice or typed commands — with conflict detection, recoverable history, and confirmed removals that go to the Recycle Bin (never permanent deletion)
-- **Data Persistence**: Notes, timers, memories, workspace selection, and settings persist across sessions
+- **Browser Tab**: A sandboxed viewer for public HTTPS pages inside the app (separate session, no Node, no AXIOM APIs, no preload bridge). Localhost, private networks, AXIOM's own inference ports, `file:` and plain `http:` are all blocked. "Jenna, summarize this page" reads a bounded excerpt of the current page and summarizes it with the source URL — page content is treated as untrusted reference data and can never trigger tools or change settings
+- **Scheduled Jobs**: A Jobs panel to create, pause, resume, run-now, and remove recurring jobs. Schedules use a named timezone (DST-safe), persist across restarts, and jobs run while the app is open or in the tray; if the app was fully closed at the scheduled time, the missed run catches up exactly once on next launch and is flagged late. Overlapping runs are de-duplicated
+- **Literature Watch**: A weekly (default Sunday 09:00) job that queries the official arXiv API for your dissertation topics — separate proposed queries for rare traffic incident forecasting in multimodal urban data and for neuro-symbolic / hybrid symbolic AI methods. Before saving, you review the exact queries (ambiguous speech-transcribed terms are flagged with suggestions) and can test each against arXiv. New papers are written to a concise Markdown review queue in the Dissertation project (title, authors, date, link, relevance sentence from the abstract), de-duplicated by canonical arXiv ID, and the last successful checkpoint is preserved if a run fails. The queue is plain files — usable even when the Strata backend is down. A "Open in Scholar" action hands the reviewed query to Google Scholar in your OS browser with manual alert-creation steps (no scraping)
+- **Data Persistence**: Notes, timers, memories, workspace selection, scheduled jobs, and settings persist across sessions
 
 ### Voice Commands
 
@@ -66,6 +69,7 @@ Say "Axiom" followed by any of these commands:
 - `project new Shelf Build` — Create a project folder and switch to it
 - `project use Shelf Build` — Switch the active project
 - `files checklist` — List files in the active project (optional filter)
+- `summarize this page` — With a page open in the Browser tab, summarize it and cite the source URL
 - `help` — Show command list
 
 You can also type commands in the input field at the bottom of the window.
@@ -305,6 +309,11 @@ npx electron test-memory.js  # Memory acceptance checks 1–8, offline (57 tests
 node test-workspace-service.js       # Workspace service: paths, revisions, conflicts, history (60 tests)
 node test-dispatcher-workspace.js    # Workspace commands + tools through the dispatcher (13 tests)
 node test-workspace-trash.js         # Removal: confirmation, tokens, cancel, failure, junctions (26 tests)
+node test-url-policy.js              # Browser URL policy: schemes, hosts, private ranges, ports (44 tests)
+node test-schedule-time.js           # Timezone/DST schedule math: next occurrence, wall-time (15 tests)
+node test-scheduler.js               # Scheduler: create/pause/resume/run-now, catch-up, persistence (20 tests)
+node test-arxiv-service.js           # arXiv client: atom parse, canonical-ID dedupe, checkpoint (33 tests)
+node test-query-preview.js           # Watch query preview: ambiguous-term flagging, config validation (9 tests)
 node test-llm-workspace.js           # Live backend: model drives workspace tools (needs Strata running)
 npx electron e2e-agent-memory.js --no-sandbox phase-a  # live Strata: model decides what to save
 npx electron e2e-agent-memory.js --no-sandbox phase-b  # live Strata: restart, retrieval, no transcript leak
@@ -323,6 +332,15 @@ Remove-Item Env:AXIOM_VERIFY_WORKSPACE
 # result: verify-trash-result.json)
 $env:AXIOM_VERIFY_TRASH='1'; npx electron .
 Remove-Item Env:AXIOM_VERIFY_TRASH
+
+# Web access / scheduler / literature-watch acceptance (each phase is a
+# separate app start — web3/web4 are the restart checks; consolidated
+# result: verify-web-result.json)
+$env:AXIOM_VERIFY_WEB='web1'; npx electron .   # URL policy blocks, real page load, guest isolation, live summarize
+$env:AXIOM_VERIFY_WEB='web2'; npx electron .   # arXiv run, queue written, dedupe on rerun, checkpoint preserved on failure
+$env:AXIOM_VERIFY_WEB='web3'; npx electron .   # restart: job + history restored, missed run catches up once (late)
+$env:AXIOM_VERIFY_WEB='web4'; npx electron .   # Scholar hand-off for the reviewed query, queue usable offline
+Remove-Item Env:AXIOM_VERIFY_WEB
 ```
 
 The memory suite must run under Electron (its SQLite native module is built for the Electron ABI). All suites force the inference backend to a dead port, so they pass without Strata. Manual testing checklist in `REPORT.md`.

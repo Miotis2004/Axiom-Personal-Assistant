@@ -1368,3 +1368,144 @@ back to `.axiom-history` + `Workshop Plans`.
   with confirmed, token-bound, revalidated targets, Recycle Bin-only moves,
   and active-project cleanup. All checks pass.
 - Work is local only: nothing committed or pushed, no GitHub Actions run.
+
+---
+
+# Web Access and Scheduled Literature Watch — Verification Report
+
+## Scope
+
+Adds to the AXIOM desktop app (Electron 45.8.3):
+
+1. **Browser tab** — a sandboxed viewer for public HTTPS pages inside the app:
+   a `WebContentsView` guest with `sandbox: true`, `contextIsolation: true`,
+   `nodeIntegration: false`, no preload, its own `persist:axiom-browser`
+   session, window-open denied, downloads blocked, permissions denied.
+   Every navigation (including redirects) passes a URL policy
+   (`electron/services/url-policy.js`): HTTPS only; localhost/`.local`/
+   `.internal`/`.lan`/`.home.arpa`, private IPv4/IPv6 ranges (including
+   hex-mapped IPv6), `file:` and other schemes rejected; AXIOM's own
+   inference port is blocked statically and via the app's configured
+   `inferenceBaseUrl`; public hosts are additionally DNS-resolved and
+   private resolutions are rejected.
+2. **"Jenna, summarize this page"** — bounded readable-text extraction
+   (≤12,000 chars) from the guest, sent to the configured model as
+   **untrusted reference data** (system prompt forbids tool use and states
+   page content cannot authorize actions); the reply cites the source URL.
+3. **Persistent scheduler** (`electron/services/scheduler-service.js`) —
+   jobs persisted to `<userData>/scheduler/jobs.json`; named-timezone
+   schedules (`electron/services/schedule-time.js`, two-pass offset
+   convergence across DST); catch-up on launch runs each missed enabled job
+   exactly once, flagged late; an in-flight `_running` set plus
+   next-occurrence-after-start bookkeeping prevent duplicate work from
+   overlapping scheduled runs and Run Now.
+4. **Dissertation literature watch** — weekly Sunday arXiv job via the
+   official `export.arxiv.org` API (≥3 s request spacing, ≤25 results per
+   query). Editable query preview with ambiguous-term flagging (edit
+   distance against a domain vocabulary) and a confirm gate before saving;
+   per-query live test against arXiv. Dedupe by canonical arXiv ID
+   (version stripped) across queries, runs, and restarts. Failed runs
+   leave `state.seenIds` / `lastCheckpointAt` untouched. New findings are
+   appended to `C:\Jenna\Dissertation\Literature Watch\review-queue.md`
+   (title, authors, date, arXiv link, relevance sentence from the abstract)
+   with optimistic-concurrency revisions. "Open in Scholar" hands the
+   reviewed query to the OS browser and shows manual alert-creation steps —
+   no scraping, no bypassing.
+
+## What changed
+
+- New: `electron/services/url-policy.js`, `schedule-time.js`,
+  `scheduler-service.js`, `arxiv-service.js`, `query-preview.js`,
+  `browser-service.js`; `src/components/BrowserPanel.jsx`,
+  `src/components/JobsPanel.jsx`.
+- Edited: `electron/main.js` (service wiring, IPC handlers, verify hook),
+  `electron/preload.js` (browser/jobs/watch bridges),
+  `src/App.jsx` (Browser tab + Jobs drawer), `src/styles/axiom.css`,
+  `electron/services/command-dispatcher.js` (summarize-page command,
+  untrusted-data prompt), `README.md`.
+- Existing voice, Strata, memory, transcript, and workspace features are
+  untouched (regression suites re-run below).
+
+## Acceptance results (`AXIOM_VERIFY_WEB=web1..web4`, 25/25 pass)
+
+Each phase is a separate app start (`verify-web-result.json`, consolidated
+from the four phase logs). "Live" = real network/real model/real disk;
+"simulated" is noted where a fault was injected.
+
+| # | Check | Method | Live vs simulated |
+|---|---|---|---|
+| 1 | policy-blocks-http-scheme | `open("http://…")` → `scheme-not-allowed:http:` | live |
+| 1 | policy-blocks-localhost | `open("https://localhost/admin")` → `local-hostname` | live |
+| 1 | policy-blocks-loopback-and-inference-port | `open("https://127.0.0.1:47831/v1/models")` → `private-address` | live |
+| 1 | policy-blocks-private-ip | `open("https://192.168.1.10/router")` → `private-address` | live |
+| 1 | policy-blocks-file-scheme | `open("file:///C:/Windows/win.ini")` → `scheme-not-allowed:file:` | live |
+| 1 | public-page-opens | real load of `https://arxiv.org/list/cs.AI/recent` | live |
+| 1 | guest-view-reaches-page | guest title "Artificial Intelligence" at the arXiv URL | live |
+| 1 | bounded-extract-returns-text | 12,000-char cap enforced inside the guest | live |
+| 1 | guest-has-no-axiom-bridge | probe run **inside** the guest: `electronAPI`/`require`/`process` all `undefined`, protocol `https:` | live |
+| 1 | summarize-page-live-model | `dispatch("summarize this page")` → real Strata completion | live |
+| 1 | summary-cites-source-url | reply begins "**Artificial Intelligence** / Source: https://arxiv.org/…" | live |
+| 2 | job-created | Sundays 09:00 America/Los_Angeles | live |
+| 2 | arxiv-run-succeeded | real arXiv API run; "Added 5 new paper(s)" | live |
+| 2 | review-queue-written | queue file on disk with arXiv links + author lines; no model involved | live |
+| 2 | rerun-dedupes-by-canonical-id | second run → "No new papers found (5 already seen)" | live |
+| 2 | concurrent-run-now-deduped | two overlapping Run Now → one ok, one `already-running` | live |
+| 2 | failed-fetch-preserves-checkpoint | injected failing fetch (throw) → seenIds + checkpoint byte-identical | **simulated fault**, everything else live |
+| 2 | jobs-persisted-to-disk | jobs.json holds schedule, enabled, history | live |
+| 3 | job-restored-after-restart | fresh app start loads the job from disk | live (real restart) |
+| 3 | history-restored-after-restart | lastOutcome + history from disk | live (real restart) |
+| 3 | missed-run-caught-up-once-late | overdue nextRunAt → `catchUp()` fires once, `late: true` | live |
+| 3 | catch-up-fires-only-once | second catch-up pass changes nothing | live |
+| 4 | scholar-opens-reviewed-query | real `handleScholarOpen` handler → OS browser hand-off with the reviewed query | live (browser tab opened; Scholar page itself used manually) |
+| 4 | scholar-manual-steps-available | handler returns the 6-step manual alert instructions | live |
+| 4 | queue-usable-without-strata | queue read/write path makes no inference or network calls | live (by construction; Strata was up but not involved) |
+
+Task scenario mapping: (1) open public page + summarize with source URL →
+web1 rows 6–11; (2) preview/confirm query, run vs arXiv, open paper from
+queue, rerun → no duplicates → web2 (query preview/flagging covered by
+unit tests below; queue entries link straight to arXiv); (3) restart →
+persist, missed Sunday catches up once, failed fetch preserves checkpoint →
+web2 rows 7–8 + web3; (4) same reviewed query opens in Scholar → web4;
+(5) live vs simulated recorded above.
+
+## Unit tests
+
+- `test-url-policy.js` 44/44 — schemes, host forms, every private range
+  (IPv4 + IPv6 incl. hex-mapped), port policy.
+- `test-schedule-time.js` 15/15 — next occurrence per weekday/timezone,
+  wall-time convergence across DST transitions, DST-gap rejection.
+- `test-scheduler.js` 20/20 — CRUD, pause/resume, run-now skip, catch-up
+  once-and-late, tick lateness, persistence round-trip.
+- `test-arxiv-service.js` 33/33 — atom parsing, canonical IDs, rate
+  spacing, dedupe across queries/versions, checkpoint commit/rollback.
+- `test-query-preview.js` 9/9 — ambiguous-term flagging (near-misses
+  flagged, domain vocabulary not), default queries flag-free, config
+  validation.
+- Regressions: memory suite 57/57 under Electron 45,
+  `test-workspace-service.js` 60/60, `test-dispatcher-workspace.js` 13/13,
+  `test-workspace-trash.js` 26/26; `node --check` clean on all edited
+  files; webpack production build compiles.
+
+## Method disclosures
+
+- The arXiv runs used the real `export.arxiv.org` API with the required
+  request spacing; only the checkpoint-preservation check injected a
+  failing fetch (clearly marked above).
+- The summarize check used the live configured Strata model through the
+  same `commandDispatcher.dispatch` path typed voice and text use.
+- The Scholar check opened the real OS browser once (hand-off verified);
+  no Scholar pages were scraped or automated.
+- The verification job left in the app store was renamed to
+  "Dissertation literature watch" and kept enabled (Sundays 09:00
+  America/Los_Angeles) with its checkpoint intact, so the weekly watch is
+  live and the seeded queue is not re-fetched as duplicates.
+- The queue currently holds 5 papers from the first real run.
+
+## Status
+
+- Browser tab, page summarization with source citation, persistent
+  timezone-aware scheduling with catch-up-once-late, and the dissertation
+  literature watch (query preview → arXiv → deduped review queue →
+  Scholar hand-off) are implemented and verified. 25/25 acceptance checks
+  pass; all prior suites still pass.
+- Work is local only: nothing committed or pushed, no GitHub Actions run.

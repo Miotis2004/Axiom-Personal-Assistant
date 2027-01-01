@@ -9,6 +9,10 @@ const CommandDispatcher = require('./services/command-dispatcher');
 const InferenceClient = require('./services/inference-client');
 const MemoryStore = require('./services/memory-store');
 const WorkspaceService = require('./services/workspace-service');
+const BrowserService = require('./services/browser-service');
+const SchedulerService = require('./services/scheduler-service');
+const { ArxivService } = require('./services/arxiv-service');
+const { DEFAULT_QUERIES, flagAmbiguousTerms, buildWatchConfig } = require('./services/query-preview');
 
 let mainWindow = null;
 let tray = null;
@@ -18,6 +22,9 @@ let commandDispatcher = null;
 let inferenceClient = null;
 let memoryStore = null;
 let workspaceService = null;
+let browserService = null;
+let schedulerService = null;
+let arxivService = null;
 let timerInterval = null;
 let stopRecognition = null;
 let speechProcess = null;
@@ -253,7 +260,26 @@ function initServices() {
     trashItem: (absPath) => shell.trashItem(absPath)
   });
 
-  commandDispatcher = new CommandDispatcher(settingsStore, inferenceClient, memoryStore, workspaceService);
+  // Browser tab: a sandboxed guest view for public HTTPS pages. Created
+  // with the window (see createWindow); the dispatcher only gets a closure.
+  // The closure resolves browserService lazily so "summarize this page"
+  // works regardless of construction order.
+
+  // Persistent scheduler + dissertation literature watch.
+  arxivService = new ArxivService();
+  schedulerService = new SchedulerService({
+    dataDir: path.join(app.getPath('userData'), 'scheduler'),
+    onChange: () => pushJobsToRenderer()
+  });
+  schedulerService.setRunner('arxiv-watch', runArxivWatchJob);
+
+  commandDispatcher = new CommandDispatcher(
+    settingsStore, inferenceClient, memoryStore, workspaceService,
+    async () => {
+      if (!browserService) return { ok: false, reason: 'browser-not-ready' };
+      return browserService.extract();
+    }
+  );
   
   // Auto-discover models on startup (non-blocking)
   inferenceClient.discoverModels().then(models => {
@@ -262,6 +288,66 @@ function initServices() {
       console.log('Auto-selected model:', models[0]);
     }
   }).catch(() => {});
+}
+
+// ==================== Scheduler / literature-watch glue ====================
+
+/** Ports that must never be browsable: the configured inference port. */
+function getInferencePorts() {
+  const ports = [];
+  try {
+    const baseUrl = settingsStore.getSetting('inferenceBaseUrl', 'http://127.0.0.1:47831/v1');
+    const port = new URL(baseUrl).port;
+    if (port) ports.push(Number(port));
+  } catch (_) { /* default port is blocked statically anyway */ }
+  return ports;
+}
+
+function pushJobsToRenderer() {
+  if (mainWindow && mainWindow.webContents && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('jobs-updated', schedulerService ? schedulerService.list() : []);
+  }
+}
+
+const WATCH_PROJECT = 'Dissertation';
+const WATCH_QUEUE_PATH = 'Literature Watch/review-queue.md';
+
+/**
+ * Runner for 'arxiv-watch' jobs. Ensures the Dissertation project exists
+ * under the configured workspace root (createProject activates it, so the
+ * previously active project is saved and restored), then runs the watch.
+ * A failed run leaves the job's checkpoint untouched (ArxivService only
+ * commits after every query succeeds).
+ */
+async function runArxivWatchJob(job) {
+  if (!workspaceService) {
+    throw new Error('No workspace configured — choose the workspace folder in Settings → Workspace first.');
+  }
+  const status = workspaceService.status();
+  if (!status.configured) {
+    throw new Error('Workspace folder is not set — open Settings → Workspace and choose C:\\Jenna (or your folder).');
+  }
+  let projects = [];
+  try { projects = workspaceService.listProjects(); } catch (_) { projects = []; }
+  const exists = projects.some((p) => (typeof p === 'string' ? p : p.name) === WATCH_PROJECT);
+  if (!exists) {
+    const prev = workspaceService.getActiveProject();
+    try {
+      workspaceService.createProject(WATCH_PROJECT);
+    } finally {
+      workspaceService.setActiveProject(prev);
+    }
+  }
+  const result = await arxivService.runWatch(job, {
+    workspaceService,
+    project: WATCH_PROJECT,
+    queuePath: WATCH_QUEUE_PATH
+  });
+  return {
+    detail: result.newCount === 0
+      ? `No new papers found (${result.totalSeen} already seen).`
+      : `Added ${result.newCount} new paper(s) to the ${WATCH_PROJECT} review queue (${result.totalSeen} seen total).`
+  };
 }
 
 function startTimerLoop() {
@@ -295,6 +381,17 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false
+    }
+  });
+
+  // Sandboxed browser tab guest view (public HTTPS only; see browser-service)
+  browserService = new BrowserService({
+    mainWindow,
+    blockedPorts: getInferencePorts(),
+    onState: (state) => {
+      if (mainWindow && mainWindow.webContents && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('browser-state', state);
+      }
     }
   });
 
@@ -658,6 +755,236 @@ function createWindow() {
       }
       fs.writeFileSync(resultPath, JSON.stringify({ at: new Date().toISOString(), pass: Object.values(checks).every(c => c.pass), checks }, null, 2));
       console.log('VERIFY_TRASH:', JSON.stringify(checks, null, 2));
+      app.quit();
+    });
+  }
+
+  // Web-access / scheduler / literature-watch acceptance hook:
+  // AXIOM_VERIFY_WEB=web1..web4 runs one phase per app start (the separate
+  // starts ARE the restart checks), writes verify-web-result.json, quits.
+  //   web1: URL policy blocks (http, localhost, loopback+inference port,
+  //         private IP, file:), real public page load in the sandboxed
+  //         guest, bounded extraction, guest isolation audit (no bridge /
+  //         node / electron globals inside), and "summarize this page"
+  //         through the real dispatch path with the live Strata model.
+  //   web2: literature watch end-to-end — job created, real arXiv run,
+  //         review queue written under C:\Jenna\Dissertation (no Strata
+  //         involved), rerun dedupes by canonical ID, concurrent Run Now
+  //         cannot duplicate work, a FAILED fetch preserves the last
+  //         successful checkpoint, jobs.json persists schedule+history.
+  //   web3: fresh start — job + history restored from disk; a missed Sunday
+  //         occurrence catches up exactly once, flagged late.
+  //   web4: the reviewed query opens in Google Scholar (real OS browser,
+  //         manual-alert steps shown; no scraping), queue readable offline.
+  if (/^web[1-4]$/.test(process.env.AXIOM_VERIFY_WEB || '')) {
+    const phase = process.env.AXIOM_VERIFY_WEB;
+    mainWindow.webContents.once('did-finish-load', async () => {
+      const fs = require('fs');
+      const resultPath = path.join(__dirname, '..', 'verify-web-result.json');
+      const checks = {};
+      const record = (name, pass, method, detail) => {
+        checks[name] = { pass: !!pass, method, detail: detail || null };
+      };
+      const JOBS_FILE = path.join(app.getPath('userData'), 'scheduler', 'jobs.json');
+      const QUEUE_FILE = 'C:\\Jenna\\Dissertation\\Literature Watch\\review-queue.md';
+      const VERIFY_JOB_NAME = 'Verify literature watch';
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const waitFor = async (fn, timeoutMs = 90000) => {
+        const t0 = Date.now();
+        while (Date.now() - t0 < timeoutMs) {
+          const v = fn();
+          if (v) return v;
+          await sleep(500);
+        }
+        return null;
+      };
+      const verifyJob = () => schedulerService.list().find((j) => j.name === VERIFY_JOB_NAME) || null;
+      try {
+        await sleep(1500); // let React mount / services settle
+
+        if (phase === 'web1') {
+          // 1. URL policy rejections (checked before any network I/O).
+          const blockedCases = [
+            ['policy-blocks-http-scheme', 'http://insecure.example.org/x'],
+            ['policy-blocks-localhost', 'https://localhost/admin'],
+            ['policy-blocks-loopback-and-inference-port', 'https://127.0.0.1:47831/v1/models'],
+            ['policy-blocks-private-ip', 'https://192.168.1.10/router'],
+            ['policy-blocks-file-scheme', 'file:///C:/Windows/win.ini']
+          ];
+          for (const [name, u] of blockedCases) {
+            const r = await browserService.open(u);
+            record(name, r.ok === false, `browserService.open("${u}") → classifyUrl policy`, r.reason || 'ALLOWED — policy leak');
+          }
+
+          // 2. Real public page in the sandboxed guest view.
+          const opened = await browserService.open('https://arxiv.org/list/cs.AI/recent');
+          record('public-page-opens', opened.ok === true, 'browserService.open("https://arxiv.org/list/cs.AI/recent")', opened.reason || null);
+          const loaded = await waitFor(() => {
+            const s = browserService.getState();
+            return s.open && !s.loading && /arxiv\.org/.test(s.url || '') ? s : null;
+          }, 60000);
+          record('guest-view-reaches-page', !!loaded, 'browserService.getState() after load events', loaded ? `title="${loaded.title}" url=${loaded.url}` : 'load timeout');
+
+          // 3. Bounded readable-text extraction.
+          const ex = await browserService.extract();
+          record('bounded-extract-returns-text',
+            ex.ok === true && ex.text.length > 0 && ex.text.length <= 12000,
+            'browserService.extract() (executeJavaScript inside guest)',
+            ex.ok ? `${ex.text.length} chars, title="${ex.title.slice(0, 60)}"` : ex.reason);
+
+          // 4. Guest isolation audit — from inside the guest itself.
+          const audit = await browserService.auditGuest();
+          record('guest-has-no-axiom-bridge',
+            audit.ok === true && audit.guest.electronApi === 'undefined' && audit.guest.require === 'undefined' && audit.guest.process === 'undefined',
+            'browserService.auditGuest() — live probe executed inside the guest web contents',
+            audit.ok ? JSON.stringify(audit.guest) : audit.reason);
+
+          // 5. "Jenna, summarize this page" via the real command dispatch
+          //    path and the LIVE Strata model; reply must cite the source.
+          const sum = await commandDispatcher.dispatch('summarize this page');
+          const sumText = (sum && sum.text) || '';
+          record('summarize-page-live-model',
+            sumText.length > 80 && !/could not read|failed/i.test(sumText),
+            'commandDispatcher.dispatch("summarize this page") → live completion',
+            sumText.slice(0, 200));
+          record('summary-cites-source-url', /https?:\/\/\S*arxiv\.org/i.test(sumText), 'reply text contains the source URL', null);
+        }
+
+        if (phase === 'web2') {
+          // Workspace must point at C:\Jenna for the queue (as the real
+          // user flow would have it configured).
+          if (!workspaceService.status().configured) workspaceService.setRoot('C:\\Jenna');
+
+          // 1. Create the watch job (small maxResults keeps the queue tidy).
+          const cfg = {
+            queries: DEFAULT_QUERIES.map((q) => ({ name: q.name, searchQuery: q.searchQuery, keywords: q.keywords, maxResults: 3 }))
+          };
+          let job = verifyJob();
+          if (!job) {
+            job = schedulerService.create({
+              name: VERIFY_JOB_NAME,
+              type: 'arxiv-watch',
+              enabled: true,
+              schedule: { timeZone: 'America/Los_Angeles', weekday: 0, hour: 9, minute: 0 },
+              config: cfg
+            });
+          }
+          record('job-created', !!job && job.scheduleText.includes('Sunday'), 'schedulerService.create (Jobs panel path)', job ? job.scheduleText : 'not found');
+
+          // 2. First real run against the arXiv API.
+          const before = fs.existsSync(QUEUE_FILE) ? fs.statSync(QUEUE_FILE).size : 0;
+          const run1 = await schedulerService.runNow(job.id);
+          const queueExists = fs.existsSync(QUEUE_FILE);
+          const queueContent = queueExists ? fs.readFileSync(QUEUE_FILE, 'utf8') : '';
+          record('arxiv-run-succeeded', run1.status === 'ok', 'schedulerService.runNow → real arXiv API', run1.detail || run1.status);
+          record('review-queue-written',
+            queueExists && /arxiv\.org/.test(queueContent) && /\*\*Authors:\*\*/.test(queueContent) && queueContent.length > before,
+            'direct fs read of C:\\Jenna\\Dissertation\\Literature Watch\\review-queue.md (no Strata/inference involved)',
+            queueExists ? `${queueContent.length} bytes` : 'file missing');
+
+          // 3. Rerun → dedupe by canonical arXiv ID: zero new papers.
+          const run2 = await schedulerService.runNow(job.id);
+          record('rerun-dedupes-by-canonical-id',
+            run2.status === 'ok' && /No new papers/.test(run2.detail || ''),
+            'second schedulerService.runNow against the same job', run2.detail || run2.status);
+
+          // 4. Concurrent Run Now cannot duplicate work.
+          const [a, b] = await Promise.all([schedulerService.runNow(job.id), schedulerService.runNow(job.id)]);
+          const skippedOne = [a, b].filter((r) => r && r.skipped === 'already-running').length;
+          record('concurrent-run-now-deduped',
+            skippedOne >= 1,
+            'two overlapping schedulerService.runNow calls',
+            JSON.stringify([a && (a.skipped || a.status), b && (b.skipped || b.status)]));
+
+          // 5. Failed fetch preserves the last successful checkpoint.
+          const j = schedulerService.get(job.id);
+          const seenBefore = JSON.stringify(j.state.seenIds || []);
+          const checkpointBefore = j.state.lastCheckpointAt || null;
+          const failing = new ArxivService({ fetchImpl: async () => { throw new Error('simulated network failure'); } });
+          let threw = false;
+          try {
+            await failing.runWatch(j, { workspaceService, project: 'Dissertation', queuePath: 'Literature Watch/review-queue.md' });
+          } catch (e) { threw = true; }
+          record('failed-fetch-preserves-checkpoint',
+            threw && JSON.stringify(j.state.seenIds || []) === seenBefore && (j.state.lastCheckpointAt || null) === checkpointBefore,
+            'ArxivService.runWatch with injected failing fetch (SIMULATED failure; everything else live)',
+            `threw=${threw}, seen=${(j.state.seenIds || []).length} unchanged, checkpoint=${checkpointBefore}`);
+
+          // 6. Schedule + history persist to the app-data store.
+          const persisted = JSON.parse(fs.readFileSync(JOBS_FILE, 'utf8'));
+          const pj = (persisted.jobs || []).find((x) => x.name === VERIFY_JOB_NAME);
+          record('jobs-persisted-to-disk',
+            !!pj && pj.schedule.timeZone === 'America/Los_Angeles' && Array.isArray(pj.history) && pj.history.length >= 1,
+            `fs read of ${JOBS_FILE}`,
+            pj ? `history=${pj.history.length}, enabled=${pj.enabled}` : 'job missing from disk');
+        }
+
+        if (phase === 'web3') {
+          // 1. Restart persistence: the job (and its run history) survived
+          //    a full app quit/start from jobs.json.
+          const job = verifyJob();
+          record('job-restored-after-restart', !!job, 'schedulerService.list() on a fresh app start (loaded from jobs.json)', job ? `${job.scheduleText}, history=${(job.history || []).length}` : 'missing');
+          record('history-restored-after-restart', !!job && (job.history || []).length >= 1 && !!(job.lastOutcome), 'job.lastOutcome + job.history from disk', job && job.lastOutcome ? `${job.lastOutcome.status} @ ${job.lastOutcome.at}` : 'none');
+
+          // 2. Missed Sunday occurrence → exactly one catch-up run, late.
+          const j = schedulerService.get(job.id);
+          j.nextRunAt = Date.now() - 2 * 3600 * 1000; // two hours overdue
+          const histBefore = (j.history || []).length;
+          schedulerService.catchUp(); // same call start() makes on launch
+          const done = await waitFor(() => {
+            const jj = schedulerService.get(job.id);
+            const last = jj.lastOutcome;
+            return last && last.trigger === 'catch-up' ? jj : null;
+          }, 90000);
+          record('missed-run- caught-up-once-late',
+            !!done && done.lastOutcome.late === true && (done.history || []).length === histBefore + 1,
+            'schedulerService.catchUp() with an overdue nextRunAt (real arXiv runner)',
+            done ? `late=${done.lastOutcome.late}, status=${done.lastOutcome.status}, history=${done.history.length}` : 'catch-up run did not finish');
+
+          // 3. A second catch-up pass must not fire the same slot again.
+          const histAfter = (schedulerService.get(job.id).history || []).length;
+          schedulerService.catchUp();
+          await sleep(3000);
+          record('catch-up-fires-only-once',
+            (schedulerService.get(job.id).history || []).length === histAfter,
+            'second schedulerService.catchUp() pass', `history stayed at ${histAfter}`);
+        }
+
+        if (phase === 'web4') {
+          const job = verifyJob();
+          const query = job && job.queries && job.queries[0] ? job.queries[0].searchQuery : DEFAULT_QUERIES[0].searchQuery;
+
+          // 1+2. The REAL scholar-open handler path: builds the reviewed
+          //      query URL, hands it to the OS browser, and returns the
+          //      manual alert-creation steps (no scraping, no bypass).
+          const res = await handleScholarOpen({ query });
+          record('scholar-opens-reviewed-query',
+            res.success === true && res.url.startsWith('https://scholar.google.com/scholar?q=') && decodeURIComponent(res.url.split('q=')[1]) === query,
+            'handleScholarOpen (the ipcMain "scholar-open" handler body) → real shell.openExternal hand-off',
+            res.url.slice(0, 110));
+          record('scholar-manual-steps-available',
+            typeof res.instructions === 'string' && /Create alert/i.test(res.instructions) && res.instructions.length >= 100,
+            'handler returns SCHOLAR_ALERT_STEPS alongside the open',
+            typeof res.instructions === 'string' ? `${res.instructions.split('\n').length} manual steps` : 'none');
+
+          // 3. The queue is usable with Strata unavailable: plain Markdown
+          //    on disk, read directly — no model, no network.
+          let queueOk = false;
+          let queueDetail = 'queue file missing';
+          try {
+            if (workspaceService.status().configured) {
+              const r = workspaceService.readFile('Dissertation', 'Literature Watch/review-queue.md');
+              queueOk = r.content.length > 0 && /arxiv\.org/.test(r.content);
+              queueDetail = `${r.content.length} bytes, arxiv links present`;
+            }
+          } catch (e) { queueDetail = e.message; }
+          record('queue-usable-without-strata', queueOk, 'workspaceService.readFile — plain Markdown on disk; neither writing nor reading the queue calls inference or the network (Strata not required)', queueDetail);
+        }
+      } catch (e) {
+        record('hook-error', false, 'unhandled exception', String((e && e.stack) || e));
+      }
+      fs.writeFileSync(resultPath, JSON.stringify({ at: new Date().toISOString(), phase, pass: Object.values(checks).every((c) => c.pass), checks }, null, 2));
+      console.log('VERIFY_WEB:', JSON.stringify(checks, null, 2));
       app.quit();
     });
   }
@@ -1851,6 +2178,8 @@ app.whenReady().then(() => {
   createWindow();
   createTray();
   startTimerLoop();
+  // Persistent scheduler: catches up missed runs once (flagged late), then ticks.
+  schedulerService.start();
 });
 
 app.on('window-all-closed', (e) => {
@@ -1876,6 +2205,8 @@ app.on('before-quit', () => {
     clearInterval(timerInterval);
     timerInterval = null;
   }
+  if (schedulerService) schedulerService.stop();
+  if (browserService) browserService.destroy();
   if (memoryStore) memoryStore.close();
 });
 
@@ -1912,7 +2243,10 @@ ipcMain.handle('get-initial-state', async () => {
     model: inferenceClient.getModel(),
     muted: settingsStore.getSetting('muted', false),
     voiceEnabled: settingsStore.getSetting('voiceEnabled', false),
-    workspace
+    workspace,
+    jobs: schedulerService ? schedulerService.list() : [],
+    browser: browserService ? browserService.getState() : { open: false },
+    systemTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone
   };
 });
 
@@ -2132,4 +2466,238 @@ ipcMain.handle('workspace-show-in-folder', async (event, relPath) => {
   } catch (e) {
     return { success: false, error: e.message };
   }
+});
+
+// ==================== Browser tab IPC ====================
+// The guest view is sandboxed (no preload, no Node, separate session) and
+// restricted to public HTTPS destinations. Every handler re-checks policy;
+// nothing the page says or does can reach these channels except the
+// renderer UI itself.
+
+ipcMain.handle('browser-open', async (event, url) => {
+  if (event.sender !== mainWindow?.webContents) return { success: false, error: 'Unauthorized.' };
+  if (!browserService) return { success: false, error: 'Browser unavailable.' };
+  try {
+    const r = await browserService.open(String(url || ''));
+    if (!r.ok) return { success: false, error: r.reason, blocked: r.reason };
+    return { success: true, state: browserService.getState() };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+});
+
+ipcMain.handle('browser-back', async (event) => {
+  if (event.sender !== mainWindow?.webContents) return { success: false, error: 'Unauthorized.' };
+  return browserService ? { success: true, ...browserService.back() } : { success: false, error: 'Browser unavailable.' };
+});
+
+ipcMain.handle('browser-forward', async (event) => {
+  if (event.sender !== mainWindow?.webContents) return { success: false, error: 'Unauthorized.' };
+  return browserService ? { success: true, ...browserService.forward() } : { success: false, error: 'Browser unavailable.' };
+});
+
+ipcMain.handle('browser-reload', async (event) => {
+  if (event.sender !== mainWindow?.webContents) return { success: false, error: 'Unauthorized.' };
+  return browserService ? { success: true, ...browserService.reload() } : { success: false, error: 'Browser unavailable.' };
+});
+
+ipcMain.handle('browser-close', async (event) => {
+  if (event.sender !== mainWindow?.webContents) return { success: false, error: 'Unauthorized.' };
+  return browserService ? { success: true, ...browserService.close() } : { success: false, error: 'Browser unavailable.' };
+});
+
+ipcMain.handle('browser-set-bounds', async (event, bounds) => {
+  if (event.sender !== mainWindow?.webContents) return { success: false, error: 'Unauthorized.' };
+  if (browserService) browserService.setBounds(bounds);
+  return { success: true };
+});
+
+ipcMain.handle('browser-state', async (event) => {
+  if (event.sender !== mainWindow?.webContents) return { success: false, error: 'Unauthorized.' };
+  return { success: true, state: browserService ? browserService.getState() : { open: false } };
+});
+
+ipcMain.handle('browser-extract', async (event) => {
+  if (event.sender !== mainWindow?.webContents) return { success: false, error: 'Unauthorized.' };
+  if (!browserService) return { success: false, error: 'Browser unavailable.' };
+  const r = await browserService.extract();
+  return { success: r.ok, ...r };
+});
+
+// ==================== Jobs / literature-watch IPC ====================
+
+const SCHOLAR_ALERT_STEPS = [
+  'Google Scholar does not offer an API, so AXIOM never scrapes it. To get Scholar alerts:',
+  '1. Create a free Google account and sign in at scholar.google.com.',
+  '2. Click the menu (☰) → "Alerts", or use the query window above.',
+  '3. Run your reviewed query, then click "Create alert" on the results page.',
+  '4. Choose delivery frequency (e.g. "Weekly") and your email address.',
+  '5. Scholar will email you when new papers match — or open scholar.google.com/scholar/alerts to manage them.'
+].join('\n');
+
+ipcMain.handle('watch-preview', async (event, payload) => {
+  if (event.sender !== mainWindow?.webContents) return { success: false, error: 'Unauthorized.' };
+  const incoming = payload && Array.isArray(payload.queries) && payload.queries.length > 0
+    ? payload.queries
+    : DEFAULT_QUERIES.map((q) => ({ name: q.name, searchQuery: q.searchQuery }));
+  const queries = incoming.map((q) => {
+    const searchQuery = String(q.searchQuery || '');
+    return {
+      name: String(q.name || '').trim() || 'Custom query',
+      searchQuery,
+      flags: flagAmbiguousTerms(searchQuery)
+    };
+  });
+  return {
+    success: true,
+    queries,
+    defaultSchedule: {
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      weekday: 0, // Sunday
+      hour: 9,
+      minute: 0
+    }
+  };
+});
+
+ipcMain.handle('jobs-list', async (event) => {
+  if (event.sender !== mainWindow?.webContents) return { success: false, error: 'Unauthorized.' };
+  return { success: true, jobs: schedulerService ? schedulerService.list() : [] };
+});
+
+ipcMain.handle('jobs-create', async (event, spec) => {
+  if (event.sender !== mainWindow?.webContents) return { success: false, error: 'Unauthorized.' };
+  if (!schedulerService) return { success: false, error: 'Scheduler unavailable.' };
+  try {
+    const s = spec || {};
+    if (s.type === 'arxiv-watch') {
+      // Review gate: ambiguous (speech-transcription-like) terms must be
+      // confirmed by the user before the job is saved.
+      const queries = Array.isArray(s.queries) ? s.queries : [];
+      const allFlags = queries.flatMap((q) => flagAmbiguousTerms(String(q.searchQuery || '')));
+      if (allFlags.length > 0 && !s.termsConfirmed) {
+        return { success: false, needsReview: true, flags: allFlags };
+      }
+      const config = buildWatchConfig(queries);
+      const keywords = Array.from(new Set(queries.flatMap((q) => Array.isArray(q.keywords) ? q.keywords : [])));
+      if (keywords.length > 0) config.keywords = keywords;
+      const job = schedulerService.create({
+        name: s.name || 'Dissertation literature watch',
+        type: 'arxiv-watch',
+        enabled: !!s.enabled,
+        schedule: s.schedule,
+        config
+      });
+      return { success: true, job };
+    }
+    return { success: false, error: `Unknown job type: ${s.type}` };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+});
+
+ipcMain.handle('jobs-update', async (event, id, patch) => {
+  if (event.sender !== mainWindow?.webContents) return { success: false, error: 'Unauthorized.' };
+  try {
+    return { success: true, job: schedulerService.update(id, patch || {}) };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+});
+
+ipcMain.handle('jobs-pause', async (event, id) => {
+  if (event.sender !== mainWindow?.webContents) return { success: false, error: 'Unauthorized.' };
+  try {
+    return { success: true, job: schedulerService.pause(id) };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+});
+
+ipcMain.handle('jobs-resume', async (event, id) => {
+  if (event.sender !== mainWindow?.webContents) return { success: false, error: 'Unauthorized.' };
+  try {
+    return { success: true, job: schedulerService.resume(id) };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+});
+
+ipcMain.handle('jobs-run-now', async (event, id) => {
+  if (event.sender !== mainWindow?.webContents) return { success: false, error: 'Unauthorized.' };
+  try {
+    const outcome = await schedulerService.runNow(id);
+    return { success: true, outcome };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+});
+
+ipcMain.handle('jobs-remove', async (event, id) => {
+  if (event.sender !== mainWindow?.webContents) return { success: false, error: 'Unauthorized.' };
+  try {
+    return { success: true, removed: schedulerService.remove(id) };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+});
+
+// "Check against arXiv": dry-run one query so the user can confirm it works
+// BEFORE a job is saved or enabled. Rate-limited by ArxivService (>=3s gap).
+ipcMain.handle('watch-test-query', async (event, payload) => {
+  if (event.sender !== mainWindow?.webContents) return { success: false, error: 'Unauthorized.' };
+  const q = String((payload && payload.searchQuery) || '').trim();
+  if (!q) return { success: false, error: 'The query is empty.' };
+  if (!arxivService) return { success: false, error: 'arXiv service unavailable.' };
+  try {
+    const { totalResults, entries } = await arxivService.search(q, 5);
+    return {
+      success: true,
+      totalResults,
+      entries: entries.slice(0, 5).map((e) => ({
+        title: e.title, link: e.link, id: e.id, published: e.published, authors: e.authors
+      }))
+    };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+});
+
+// Read the Dissertation review queue for the Jobs panel viewer (works with
+// or without Strata — it is plain Markdown on disk).
+ipcMain.handle('watch-open-queue', async (event) => {
+  if (event.sender !== mainWindow?.webContents) return { success: false, error: 'Unauthorized.' };
+  if (!workspaceService || !workspaceService.status().configured) {
+    return { success: false, error: 'Workspace folder is not set — open Settings → Workspace.' };
+  }
+  try {
+    const r = workspaceService.readFile(WATCH_PROJECT, WATCH_QUEUE_PATH);
+    return { success: true, exists: true, content: r.content };
+  } catch (e) {
+    return { success: true, exists: false, content: '' };
+  }
+});
+
+// "Open in Scholar": opens the REVIEWED query in the OS browser (manual use
+// only — no scraping, no bypassing). Returns the URL plus manual alert steps.
+async function handleScholarOpen(payload) {
+  const query = String((payload && payload.query) || '').trim();
+  if (!query) return { success: false, error: 'No query to open.' };
+  const url = `https://scholar.google.com/scholar?q=${encodeURIComponent(query)}`;
+  try {
+    if (browserService) {
+      const r = browserService.openExternal(url);
+      if (!r.ok) return { success: false, error: r.reason };
+    } else {
+      await shell.openExternal(url);
+    }
+    return { success: true, url, instructions: SCHOLAR_ALERT_STEPS };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+}
+
+ipcMain.handle('scholar-open', async (event, payload) => {
+  if (event.sender !== mainWindow?.webContents) return { success: false, error: 'Unauthorized.' };
+  return handleScholarOpen(payload);
 });

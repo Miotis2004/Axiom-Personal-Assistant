@@ -1,0 +1,144 @@
+{
+  "at": "2027-01-01T19:19:45.578Z",
+  "note": "Consolidated from per-phase runs web1..web4 (each a separate app start; web3/web4 runs are the restart checks).",
+  "pass": true,
+  "totals": {
+    "checks": 25,
+    "passed": 25
+  },
+  "phases": {
+    "web1": {
+      "policy-blocks-http-scheme": {
+        "pass": true,
+        "method": "browserService.open(\"http://insecure.example.org/x\") → classifyUrl policy",
+        "detail": "scheme-not-allowed:http:"
+      },
+      "policy-blocks-localhost": {
+        "pass": true,
+        "method": "browserService.open(\"https://localhost/admin\") → classifyUrl policy",
+        "detail": "local-hostname"
+      },
+      "policy-blocks-loopback-and-inference-port": {
+        "pass": true,
+        "method": "browserService.open(\"https://127.0.0.1:47831/v1/models\") → classifyUrl policy",
+        "detail": "private-address"
+      },
+      "policy-blocks-private-ip": {
+        "pass": true,
+        "method": "browserService.open(\"https://192.168.1.10/router\") → classifyUrl policy",
+        "detail": "private-address"
+      },
+      "policy-blocks-file-scheme": {
+        "pass": true,
+        "method": "browserService.open(\"file:///C:/Windows/win.ini\") → classifyUrl policy",
+        "detail": "scheme-not-allowed:file:"
+      },
+      "public-page-opens": {
+        "pass": true,
+        "method": "browserService.open(\"https://arxiv.org/list/cs.AI/recent\")",
+        "detail": null
+      },
+      "guest-view-reaches-page": {
+        "pass": true,
+        "method": "browserService.getState() after load events",
+        "detail": "title=\"Artificial Intelligence\" url=https://arxiv.org/list/cs.AI/recent"
+      },
+      "bounded-extract-returns-text": {
+        "pass": true,
+        "method": "browserService.extract() (executeJavaScript inside guest)",
+        "detail": "12000 chars, title=\"Artificial Intelligence\""
+      },
+      "guest-has-no-axiom-bridge": {
+        "pass": true,
+        "method": "browserService.auditGuest() — live probe executed inside the guest web contents",
+        "detail": "{\"electronApi\":\"undefined\",\"require\":\"undefined\",\"process\":\"undefined\",\"protocol\":\"https:\"}"
+      },
+      "summarize-page-live-model": {
+        "pass": true,
+        "method": "commandDispatcher.dispatch(\"summarize this page\") → live completion",
+        "detail": "**Artificial Intelligence**\nSource: https://arxiv.org/list/cs.AI/recent\n\nThis is the arXiv \"recent submissions\" listing for the Artificial Intelligence category (cs.AI), showing authors and titles for"
+      },
+      "summary-cites-source-url": {
+        "pass": true,
+        "method": "reply text contains the source URL",
+        "detail": null
+      }
+    },
+    "web2": {
+      "job-created": {
+        "pass": true,
+        "method": "schedulerService.create (Jobs panel path)",
+        "detail": "Sundays 09:00 America/Los_Angeles"
+      },
+      "arxiv-run-succeeded": {
+        "pass": true,
+        "method": "schedulerService.runNow → real arXiv API",
+        "detail": "Added 5 new paper(s) to the Dissertation review queue (5 seen total)."
+      },
+      "review-queue-written": {
+        "pass": true,
+        "method": "direct fs read of C:\\Jenna\\Dissertation\\Literature Watch\\review-queue.md (no Strata/inference involved)",
+        "detail": "2703 bytes"
+      },
+      "rerun-dedupes-by-canonical-id": {
+        "pass": true,
+        "method": "second schedulerService.runNow against the same job",
+        "detail": "No new papers found (5 already seen)."
+      },
+      "concurrent-run-now-deduped": {
+        "pass": true,
+        "method": "two overlapping schedulerService.runNow calls",
+        "detail": "[\"ok\",\"already-running\"]"
+      },
+      "failed-fetch-preserves-checkpoint": {
+        "pass": true,
+        "method": "ArxivService.runWatch with injected failing fetch (SIMULATED failure; everything else live)",
+        "detail": "threw=true, seen=5 unchanged, checkpoint=2027-01-01T19:18:21.894Z"
+      },
+      "jobs-persisted-to-disk": {
+        "pass": true,
+        "method": "fs read of C:\\Users\\User\\AppData\\Roaming\\axiom-desktop\\scheduler\\jobs.json",
+        "detail": "history=3, enabled=true"
+      }
+    },
+    "web3": {
+      "job-restored-after-restart": {
+        "pass": true,
+        "method": "schedulerService.list() on a fresh app start (loaded from jobs.json)",
+        "detail": "Sundays 09:00 America/Los_Angeles, history=3"
+      },
+      "history-restored-after-restart": {
+        "pass": true,
+        "method": "job.lastOutcome + job.history from disk",
+        "detail": "ok @ 2027-01-01T19:18:15.856Z"
+      },
+      "missed-run- caught-up-once-late": {
+        "pass": true,
+        "method": "schedulerService.catchUp() with an overdue nextRunAt (real arXiv runner)",
+        "detail": "late=true, status=ok, history=4"
+      },
+      "catch-up-fires-only-once": {
+        "pass": true,
+        "method": "second schedulerService.catchUp() pass",
+        "detail": "history stayed at 4"
+      }
+    },
+    "web4": {
+      "scholar-opens-reviewed-query": {
+        "pass": true,
+        "method": "handleScholarOpen (the ipcMain \"scholar-open\" handler body) → real shell.openExternal hand-off",
+        "detail": "https://scholar.google.com/scholar?q=(all%3A%22traffic%20incident%22%20OR%20all%3A%22incident%20forecasting%22"
+      },
+      "scholar-manual-steps-available": {
+        "pass": true,
+        "method": "handler returns SCHOLAR_ALERT_STEPS alongside the open",
+        "detail": "6 manual steps"
+      },
+      "queue-usable-without-strata": {
+        "pass": true,
+        "method": "workspaceService.readFile — plain Markdown on disk; neither writing nor reading the queue calls inference or the network (Strata not required)",
+        "detail": "2703 bytes, arxiv links present"
+      }
+    }
+  }
+}

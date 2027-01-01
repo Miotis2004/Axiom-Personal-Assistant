@@ -973,3 +973,390 @@ body {
     width: 100%;
   }
 }
+/* ==================== Browser tab ==================== */
+/* The guest web view is a native view painted by the main process over the
+   transparent .browser-mount area; everything else here is chrome. */
+
+.browser-overlay {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+
+.browser-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.browser-nav-btn {
+  font-size: 0.8rem;
+  padding: 6px 10px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.browser-nav-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.browser-url {
+  flex: 1;
+  min-width: 120px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font-family: 'Courier New', monospace;
+  font-size: 0.8rem;
+  padding: 7px 10px;
+  border-radius: 4px;
+}
+
+.browser-url:focus {
+  outline: 1px solid var(--teal);
+}
+
+.browser-mount {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  /* Intentionally transparent: the native guest view shows through. */
+  background: transparent;
+}
+
+.browser-mount-note {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-dim);
+  font-family: 'Courier New', monospace;
+  font-size: 0.85rem;
+  background: var(--bg);
+}
+
+.browser-notice {
+  padding: 6px 16px;
+  font-family: 'Courier New', monospace;
+  font-size: 0.78rem;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.browser-notice--blocked {
+  background: rgba(248, 81, 73, 0.12);
+  color: var(--red);
+  border-bottom-color: var(--red);
+}
+
+.browser-notice--loading {
+  color: var(--ink-dim);
+}
+
+.browser-notice .dismiss {
+  background: none;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+.browser-hint {
+  padding: 6px 16px;
+  border-top: 1px solid var(--line);
+  color: var(--ink-dim);
+  font-size: 0.7rem;
+  font-family: 'Courier New', monospace;
+}
+
+.browser-summarize-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* ==================== Jobs panel ==================== */
+
+.jobs-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  width: 480px;
+  max-width: 92vw;
+  height: 100vh;
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+  transform: translateX(100%);
+  transition: transform 0.3s ease;
+  z-index: 1001;
+  display: flex;
+  flex-direction: column;
+}
+
+.jobs-drawer.open {
+  transform: translateX(0);
+}
+
+.jobs-drawer .drawer-header h2 {
+  font-family: 'Courier New', monospace;
+  font-size: 0.9rem;
+  letter-spacing: 0.1em;
+  color: var(--amber);
+  margin: 0;
+}
+
+.jobs-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px 18px 30px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.jobs-section h3 {
+  font-family: 'Courier New', monospace;
+  font-size: 0.8rem;
+  letter-spacing: 0.08em;
+  color: var(--teal);
+  margin-bottom: 8px;
+}
+
+.jobs-empty {
+  color: var(--ink-dim);
+  font-size: 0.8rem;
+}
+
+.jobs-hint {
+  color: var(--ink-dim);
+  font-size: 0.75rem;
+  margin-bottom: 8px;
+}
+
+.jobs-status {
+  padding: 8px 12px;
+  border-radius: 4px;
+  font-size: 0.8rem;
+  border: 1px solid var(--line);
+}
+
+.jobs-status--ok { border-color: var(--green); color: var(--green); }
+.jobs-status--error { border-color: var(--red); color: var(--red); }
+.jobs-status--info { border-color: var(--teal-dim); color: var(--ink); }
+
+.job-card {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  background: var(--bg);
+}
+
+.job-card--paused {
+  opacity: 0.75;
+}
+
+.job-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.job-badge {
+  font-family: 'Courier New', monospace;
+  font-size: 0.65rem;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--ink-dim);
+}
+
+.job-badge--on {
+  border-color: var(--green);
+  color: var(--green);
+}
+
+.job-meta {
+  color: var(--ink-dim);
+  font-size: 0.75rem;
+  margin-top: 3px;
+}
+
+.job-outcome {
+  font-size: 0.75rem;
+  margin-top: 4px;
+}
+
+.job-outcome--ok { color: var(--green); }
+.job-outcome--error { color: var(--red); }
+
+.job-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+  align-items: center;
+}
+
+.ctrl-btn--danger {
+  border-color: var(--red);
+  color: var(--red);
+}
+
+.ctrl-btn--primary {
+  border-color: var(--teal-dim);
+  color: var(--teal);
+}
+
+.job-history {
+  list-style: none;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+  max-height: 160px;
+  overflow-y: auto;
+}
+
+.job-history li {
+  font-size: 0.72rem;
+  padding: 2px 0;
+}
+
+.watch-query-card {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  background: var(--bg);
+}
+
+.watch-query-head {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.watch-query-name {
+  flex: 1;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font-size: 0.8rem;
+  padding: 5px 8px;
+  border-radius: 4px;
+}
+
+.watch-query-text {
+  width: 100%;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font-family: 'Courier New', monospace;
+  font-size: 0.75rem;
+  padding: 6px 8px;
+  border-radius: 4px;
+  resize: vertical;
+}
+
+.watch-flags {
+  margin-top: 8px;
+  border: 1px solid var(--amber);
+  border-radius: 4px;
+  padding: 8px 10px;
+  background: rgba(255, 180, 84, 0.06);
+}
+
+.watch-flags-title {
+  color: var(--amber);
+  font-size: 0.75rem;
+  margin-bottom: 6px;
+}
+
+.watch-flag {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  font-size: 0.75rem;
+  padding: 3px 0;
+}
+
+.watch-flag-suggest {
+  color: var(--ink-dim);
+}
+
+.watch-flag-done {
+  color: var(--green);
+}
+
+.watch-test-results {
+  margin-top: 6px;
+  font-size: 0.75rem;
+  color: var(--ink-dim);
+}
+
+.watch-test-results ul {
+  margin: 4px 0 0 18px;
+}
+
+.watch-test-results a {
+  color: var(--teal);
+}
+
+.watch-schedule-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  margin: 10px 0;
+  font-size: 0.8rem;
+}
+
+.watch-schedule-row select {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font-size: 0.78rem;
+  padding: 4px 6px;
+  border-radius: 4px;
+  max-width: 220px;
+}
+
+.watch-review-gate {
+  border: 1px solid var(--amber);
+  border-radius: 6px;
+  padding: 10px 12px;
+  margin: 8px 0;
+  background: rgba(255, 180, 84, 0.06);
+}
+
+.watch-review-gate ul {
+  margin: 6px 0 6px 20px;
+  font-size: 0.78rem;
+}
+
+.queue-view {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 10px;
+  font-size: 0.72rem;
+  font-family: 'Courier New', monospace;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 320px;
+  overflow-y: auto;
+  color: var(--ink);
+}

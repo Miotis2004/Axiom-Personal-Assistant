@@ -5,6 +5,8 @@ import TranscriptDrawer from './components/TranscriptDrawer';
 import MemoryDrawer from './components/MemoryDrawer';
 import SettingsDrawer from './components/SettingsDrawer';
 import CommandInput from './components/CommandInput';
+import BrowserPanel from './components/BrowserPanel';
+import JobsPanel from './components/JobsPanel';
 import useDesktopVoice from './hooks/useDesktopVoice';
 
 function App() {
@@ -12,6 +14,8 @@ function App() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [browserOpen, setBrowserOpen] = useState(false);
+  const [jobsOpen, setJobsOpen] = useState(false);
   const [workspace, setWorkspace] = useState(null);
   const [messages, setMessages] = useState([]);
   const [currentUtterance, setCurrentUtterance] = useState('');
@@ -44,6 +48,11 @@ function App() {
       // Workspace status (selected folder + active project) survives restarts
       if (initial.workspace) {
         setWorkspace(initial.workspace);
+      }
+
+      // Browser tab + scheduled jobs survive restarts via the main process.
+      if (initial.browser && initial.browser.open) {
+        setBrowserOpen(true);
       }
 
       // Add a welcome message
@@ -97,7 +106,7 @@ function App() {
       // Clicks inside a drawer keep focus inside that drawer — except the
       // drawer's own close button, which closes it: focus returns to the
       // neutral surface.
-      if (btn.closest('.transcript-drawer, .memory-drawer, .settings-drawer') && !btn.classList.contains('close-btn')) {
+      if (btn.closest('.transcript-drawer, .memory-drawer, .settings-drawer, .jobs-drawer, .browser-overlay') && !btn.classList.contains('close-btn')) {
         return;
       }
       const drawerToggle = btn.getAttribute('data-drawer-toggle');
@@ -106,7 +115,9 @@ function App() {
           ? '.transcript-drawer.open'
           : drawerToggle === 'memory'
             ? '.memory-drawer.open'
-            : '.settings-drawer.open';
+            : drawerToggle === 'jobs'
+              ? '.jobs-drawer.open'
+              : '.settings-drawer.open';
         // Opening: the drawer takes focus (its own effect). Closing: return
         // focus to the neutral surface below.
         if (!root.querySelector(openSelector)) return;
@@ -268,6 +279,23 @@ function App() {
           >
             🧠 {memoryOpen ? 'hide memory' : 'memory'}
           </button>
+          <button
+            className="ctrl-btn"
+            onClick={() => setBrowserOpen(!browserOpen)}
+            aria-pressed={browserOpen}
+            title="Open the browser tab (sandboxed, public HTTPS pages only)"
+          >
+            🌐 {browserOpen ? 'hide browser' : 'browser'}
+          </button>
+          <button 
+            className="ctrl-btn" 
+            data-drawer-toggle="jobs"
+            onClick={() => setJobsOpen(!jobsOpen)}
+            aria-pressed={jobsOpen}
+            title="Open the jobs panel (scheduled jobs and literature watch)"
+          >
+            🗓 {jobsOpen ? 'hide jobs' : 'jobs'}
+          </button>
           <button 
             className="ctrl-btn" 
             data-drawer-toggle="settings"
@@ -296,6 +324,18 @@ function App() {
         </div>
       )}
 
+      {browserOpen ? (
+        /* Browser tab replaces the console surface. The guest page is a
+           native view positioned over the panel's mount area by the main
+           process; summaries route through the normal command pipeline so
+           they land in the transcript. */
+        <BrowserPanel
+          isOpen={browserOpen}
+          hidden={jobsOpen}
+          onClose={() => setBrowserOpen(false)}
+          onSummarize={() => handleCommand('summarize this page')}
+        />
+      ) : (
       <main
         ref={consoleSurfaceRef}
         tabIndex={-1}
@@ -325,6 +365,7 @@ function App() {
           />
         )}
       </main>
+      )}
 
       <footer className="console-footer">
         <CommandInput onSubmit={handleCommand} />
@@ -348,6 +389,11 @@ function App() {
         workspace={workspace}
         onClose={() => setSettingsOpen(false)}
         onWorkspaceChange={setWorkspace}
+      />
+
+      <JobsPanel
+        isOpen={jobsOpen}
+        onClose={() => setJobsOpen(false)}
       />
     </div>
   );
